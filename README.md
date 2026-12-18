@@ -55,7 +55,13 @@ claude plugin marketplace add https://github.com/smithadifd/mods.git#ledger--v0.
 claude plugin install ledger@mods
 ```
 
-Set the options when asked (pick the scope too: user, to have it in every session). A non-interactive install asks nothing, so set them afterwards by sending `claude plugin configure` a JSON object of single-line strings on stdin, with the option names from the Options table below:
+After a later release, put its tag after the `#`. This command prints the newest `ledger` release tag (it needs `git` and the network):
+
+```sh
+git ls-remote --tags --refs --sort=-v:refname https://github.com/smithadifd/mods.git 'ledger--v*' | sed -n '1s|.*refs/tags/||p'
+```
+
+The install command may end by saying that 4 userConfig options are not yet set: they are the four options in the Options table below, and that is expected until you set them. Set the options when asked (pick the scope too: user, to have it in every session). A non-interactive install asks nothing, so set them afterwards by sending `claude plugin configure` a JSON object of single-line strings on stdin, with the option names from the Options table below:
 
 ```sh
 echo '{"command": "ledger", "db": "/path/to/ledger.db"}' | claude plugin configure ledger@mods --values-stdin
@@ -63,7 +69,7 @@ echo '{"command": "ledger", "db": "/path/to/ledger.db"}' | claude plugin configu
 
 Leave an option out of the object to leave it alone: `claude plugin configure --help` says options left out keep their values, so on a first install an option you omit stays unset. Run `claude plugin configure ledger@mods` with no flag to see the options and which are unset. At the prompt of a terminal session, the same two steps are `/plugin marketplace add https://github.com/smithadifd/mods.git#ledger--v0.3.0` then `/plugin install ledger@mods`. In the desktop app, where `/plugin` does not run, click + next to the prompt box, then Plugins, Add marketplace with `https://github.com/smithadifd/mods.git#ledger--v0.3.0`, then Add plugin.
 
-Without the `#ledger--v0.3.0` the marketplace follows `main`, which can be ahead of the last tag and then installs code no release has carried. A marketplace added at a tag stays on that tag. To move to a newer release, remove the marketplace (see Uninstall) and add it again at the newer tag.
+Without the `#ledger--v0.3.0` the marketplace follows `main`, which can be ahead of the last tag and then installs code no release has carried. A marketplace added at a tag stays on that tag. To move to another release, newer or older, remove the marketplace (see Uninstall), add it again at that release's tag and install the plugin again. Removing the marketplace uninstalls the plugin, and Claude Code says it deletes the plugin's saved options too, so set the options again afterwards, as above.
 
 To run a mod from a clone instead, with a reload on every save, start a session with `claude --plugin-dir` pointed at the ledger folder of your clone, or name that folder in `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of the settings file under your install root; the mod's options then live under `pluginConfigs.ledger.options` in the same file. Use one route, not both: a session that loads the same mod twice refuses the second `/ledger`.
 
