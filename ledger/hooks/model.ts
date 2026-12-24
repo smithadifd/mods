@@ -390,7 +390,8 @@ const MIN_REASON_ROOM = 10
  * older ledger's `query` still says `claimed` there and only `doctor` lists the claim as expired, so without this the
  * Claimed block and the Items list's claimed filter would count two different sets. Drawn from here, `claimed` means a
  * claim still held on every screen, and each item sits under exactly one status. The items come back as they are when
- * doctor lists no expired claim, or was never read.
+ * doctor lists no expired claim, or was never read. Only for answers of one refresh (`View.isSameRefresh`): a row names
+ * no lease, so doctor's word from an earlier refresh could be about a claim that has been given up and taken again.
  */
 export function readClaims(items: readonly Item[], doctor: Doctor | null): Item[] {
   const ended = new Set((doctor?.expiredClaims ?? []).map(one => one.itemId))
@@ -429,9 +430,51 @@ export function refusalGroups(refused: readonly Refusal[], readAt: Partial<Recor
   }))
 }
 
-/** True when this read was refused and none before it answered: its rows are not known, which is not the same as none. */
-export function isUnknown(view: Pick<View, 'refused' | 'readAt'>, verb: ListVerb): boolean {
-  return view.readAt[verb] === undefined && view.refused.some(one => one.verb === verb)
+/** True when this read never answered: its rows are not known, which is not the same as none. */
+export function isUnknown(view: Pick<View, 'readAt'>, verb: ListVerb): boolean {
+  return view.readAt[verb] === undefined
+}
+
+/** The view with everything a ledger answered taken out. What the person chose stays: the screen, the filters, the words. */
+export function withoutAnswers(view: View): View {
+  return {
+    ...view,
+    loading: false,
+    error: null,
+    loadedAt: null,
+    refused: [],
+    readAt: {},
+    isSameRefresh: false,
+    doctor: null,
+    items: [],
+    ready: [],
+    decisions: [],
+    // A type the next ledger does not have would filter its whole list away.
+    typeFilter: 'all',
+    page: 0,
+    item: null,
+    itemLoading: false,
+    itemError: null,
+    itemReadAt: null,
+    siblings: [],
+    history: [],
+    openEvents: [],
+    openSpecs: [],
+    expanded: null,
+    hits: [],
+    searched: null,
+    verify: null,
+    verifying: false,
+  }
+}
+
+/**
+ * The view as the ledger at `source` may show it: unchanged when that is where it was read, otherwise with nothing of
+ * the other ledger left, the open item included. A read refused after the switch is then not known, never the other's.
+ */
+export function viewOf(view: View, source: string): View {
+  if (view.source === source) return view
+  return { ...withoutAnswers(view), source, screen: view.screen === 'item' ? 'items' : view.screen, itemId: null }
 }
 
 /** An item id that is safe to print inside a command: one word, no shell syntax. */
@@ -498,10 +541,8 @@ export type Needs = {
   expired: Doctor['expiredClaims']
 }
 
-/** What waits on a person: open decisions oldest first, blocked items, held claims, expired claims. A claim past its lease is expired, not held. */
+/** What waits on a person: open decisions oldest first, blocked items, held claims, expired claims. `items` come through `readClaims`, which alone decides what is still claimed. */
 export function needsYou(items: readonly Item[], doctor: Doctor | null): Needs {
-  const expired = doctor?.expiredClaims ?? []
-  const expiredIds = new Set(expired.map(one => one.itemId))
   return {
     decisions: oldestFirst(
       items.filter(one => one.type === 'decision' && one.status === 'open'),
@@ -512,10 +553,10 @@ export function needsYou(items: readonly Item[], doctor: Doctor | null): Needs {
       'updatedAt',
     ),
     claimed: oldestFirst(
-      items.filter(one => one.status === 'claimed' && !expiredIds.has(one.id)),
+      items.filter(one => one.status === 'claimed'),
       'updatedAt',
     ),
-    expired,
+    expired: doctor?.expiredClaims ?? [],
   }
 }
 

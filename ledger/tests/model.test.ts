@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Doctor, Event, Item } from '../types'
 import { cliFrom } from '../hooks/cli'
-import { expiredRows, releaseCommand, searchHint, searchTone, shellWord, staleRows } from '../hooks/model'
+import { expiredRows, readClaims, releaseCommand, searchHint, searchTone, shellWord, staleRows } from '../hooks/model'
 import {
   ageOf,
   answeredAsksOf,
@@ -212,7 +212,8 @@ describe('lists', () => {
     expect(found.blocked.map(one => one.id)).toEqual(['c'])
     expect(found.claimed.map(one => one.id)).toEqual(['e'])
     expect(found.expired.length).toBe(1)
-    const lapsed = needsYou(items, { path: '', schemaVersion: 9, search: { status: 'current', behind: 0 }, expiredClaims: [{ itemId: 'e', holder: 'h', expiresAt: '' }] })
+    const ended = { path: '', schemaVersion: 9, search: { status: 'current', behind: 0 }, expiredClaims: [{ itemId: 'e', holder: 'h', expiresAt: '' }] }
+    const lapsed = needsYou(readClaims(items, ended), ended)
     expect(lapsed.claimed).toEqual([])
     expect(lapsed.expired.map(one => one.itemId)).toEqual(['e'])
     expect(needsYou(items, null).expired).toEqual([])

@@ -889,3 +889,25 @@ export const LEDGER_0_7_0_MISSING_QUERY_STDOUT = `{
   "ok": false
 }
 `
+
+// `ready` naming a database file that is not there.
+export const LEDGER_0_7_0_MISSING_READY_STDOUT = `{
+  "data": null,
+  "error": {
+    "code": "missing_db",
+    "message": "database does not exist: /data/home.db"
+  },
+  "ok": false
+}
+`
+
+// `decisions` naming a database file that is not there.
+export const LEDGER_0_7_0_MISSING_DECISIONS_STDOUT = `{
+  "data": null,
+  "error": {
+    "code": "missing_db",
+    "message": "database does not exist: /data/home.db"
+  },
+  "ok": false
+}
+`

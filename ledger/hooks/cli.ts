@@ -50,6 +50,11 @@ export function cliFrom(options: Record<string, unknown>): Cli {
   }
 }
 
+/** One string per ledger the pane can be pointed at: the command, the folder it runs in and the database option. */
+export function sourceOf(cli: Cli): string {
+  return JSON.stringify([cli.argv, cli.cwd ?? '', cli.db])
+}
+
 /** The argv for one read verb. A verb outside READ_VERBS is refused here, in code. */
 export function argvFor(cli: Cli, verb: Verb, args: readonly string[] = []): string[] {
   if (!(READ_VERBS as readonly string[]).includes(verb)) throw new Error(`${verb} is not a read verb`)

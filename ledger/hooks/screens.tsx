@@ -168,7 +168,7 @@ function idWidthOf(ids: readonly string[]): number {
  */
 export function draw(ui: Ui, stored: View, act: Act, frame: Frame): RenderElement {
   const { Box, Text } = ui
-  const view: View = { ...stored, items: readClaims(stored.items, stored.doctor) }
+  const view: View = { ...stored, items: stored.isSameRefresh ? readClaims(stored.items, stored.doctor) : stored.items }
   const quick = view.error !== null && isQuickStart(view.error)
   return (
     <Box flexDirection="column">
@@ -202,7 +202,12 @@ function refusedNotice(ui: Ui, view: View, frame: Frame): RenderElement {
 
 /** What an empty list says: that it is empty, or, when its read never answered, that its rows are not known. */
 function emptyText(view: View, verb: ListVerb, rows: string, empty: string): string {
-  return isUnknown(view, verb) ? `Not known: ${rows} could not be read.` : empty
+  if (!isUnknown(view, verb)) return empty
+  return isRefused(view, verb) ? `Not known: ${rows} could not be read.` : `Not known: ${rows} have not been read yet.`
+}
+
+function isRefused(view: View, verb: ListVerb): boolean {
+  return view.refused.some(one => one.verb === verb)
 }
 
 function screen(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
@@ -422,8 +427,8 @@ function home(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
       {claimSection(ui, 'expired', 'Expired claims', 'run to release, in a shell; the pane writes nothing', lapsed)}
       {claimSection(ui, 'stale', 'Stale claims', 'no lease, older than 7 days; run to release, in a shell', stale)}
 
-      {sectionHeader(ui, 'Activity', 'items touched per day, last 30 days')}
-      {(() => {
+      {!isUnknown(view, 'query') && sectionHeader(ui, 'Activity', 'items touched per day, last 30 days')}
+      {!isUnknown(view, 'query') && (() => {
         const caption = `peak ${peak} on ${peakDay} · today ${touches[touches.length - 1] ?? 0}`
         const beside = touches.length + 1 + caption.length <= frame.width
         return (
@@ -465,7 +470,7 @@ function needs(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
   const idWidth = idWidthOf(order.concat(found.expired.map(one => one.itemId)))
 
   // Without doctor's word an ended lease cannot be told from a running one, so this block does not claim there is none.
-  const unread = isUnknown(view, 'doctor') ? 'doctor could not be read' : view.doctor?.expiredUnread
+  const unread = isUnknown(view, 'doctor') ? (isRefused(view, 'doctor') ? 'doctor could not be read' : 'doctor has not been read yet') : view.doctor?.expiredUnread
   const noExpired = unread === undefined ? 'No claim has outlived its lease.' : `Not known: ${unread}. A claim above may have ended.`
 
   const block = (title: string, rows: Item[], prefix: string, type: string, status: string, empty: string): RenderElement => (
@@ -1304,14 +1309,17 @@ function strip(ui: Ui, d: Detail, act: Act): RenderElement {
   )
 }
 
-function itemHeader(ui: Ui, d: Detail, band: Band): RenderElement {
+function itemHeader(ui: Ui, d: Detail, band: Band, now: number): RenderElement {
   const { Box, Text } = ui
+  // A ledger before 0.7.0 still calls an ended claim claimed; its lease, from the item's own events, says otherwise.
+  const hasEnded = d.eventsError === null && leaseWords(headerOf(d.events, d.status).leaseEnds, now)?.ended === true
+  const status = hasEnded ? 'open' : d.status
   const fields = [
     <Text key="id" bold>
       {d.id}
     </Text>,
-    <Text key="status" color={statusColor(d.status)}>
-      {statusGlyph(d.status)} {d.status}
+    <Text key="status" color={statusColor(status)}>
+      {statusGlyph(status)} {status}
     </Text>,
     <Text key="type" dimColor>
       {d.type}
@@ -1375,7 +1383,7 @@ function item(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
       {d !== null && strip(ui, d, act)}
       {d !== null && (
         <Box flexDirection="column">
-          {itemHeader(body, d, band)}
+          {itemHeader(body, d, band, frame.now)}
           <body.Text>{d.title}</body.Text>
           {d.eventsError === null && headerLine(headerOf(d.events, recordedStatus(d))) !== '' && <body.Text dimColor>{headerLine(headerOf(d.events, recordedStatus(d)))}</body.Text>}
           {nowSection(body, view, d, act, frame, band)}

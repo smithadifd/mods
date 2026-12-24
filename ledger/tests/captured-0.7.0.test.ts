@@ -12,8 +12,10 @@ import {
   LEDGER_0_7_0_EMPTY_STDOUT,
   LEDGER_0_7_0_EXPORT_BEDS_STDOUT,
   LEDGER_0_7_0_EXPORT_POND_STDOUT,
+  LEDGER_0_7_0_MISSING_DECISIONS_STDOUT,
   LEDGER_0_7_0_MISSING_DOCTOR_STDOUT,
   LEDGER_0_7_0_MISSING_QUERY_STDOUT,
+  LEDGER_0_7_0_MISSING_READY_STDOUT,
   LEDGER_0_7_0_QUERY_STDOUT,
   LEDGER_0_7_0_READY_STDOUT,
   LEDGER_0_7_0_SEARCH_STDOUT,
@@ -127,6 +129,8 @@ describe('what a captured ledger 0.7.0 refuses', () => {
   test('a database that is not there is told apart from an item that is not there', () => {
     expect(isMissingDatabase(thrown(() => listData('doctor', ran(LEDGER_0_7_0_MISSING_DOCTOR_STDOUT))))).toBe(true)
     expect(isMissingDatabase(thrown(() => listData('query', ran(LEDGER_0_7_0_MISSING_QUERY_STDOUT))))).toBe(true)
+    expect(isMissingDatabase(thrown(() => listData('ready', ran(LEDGER_0_7_0_MISSING_READY_STDOUT))))).toBe(true)
+    expect(isMissingDatabase(thrown(() => listData('decisions', ran(LEDGER_0_7_0_MISSING_DECISIONS_STDOUT))))).toBe(true)
     expect(isMissingDatabase(new LedgerError('query', 'missing_db', 'worded another way'))).toBe(true)
     const none = thrown(() => dataOf('card', ran(LEDGER_0_7_0_CARD_NONE_STDOUT)))
     expect(none instanceof LedgerError && none.code).toBe('not_found')

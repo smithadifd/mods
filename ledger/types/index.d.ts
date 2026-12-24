@@ -220,6 +220,10 @@ export type View = {
   refused: Refusal[]
   /** When each read last answered; a read that never did has no key. */
   readAt: Partial<Record<ListVerb, string>>
+  /** Which ledger everything below was read from (`sourceOf`); null before the first read. */
+  source: string | null
+  /** True when `doctor` and `items` were answered in one refresh, so doctor's ended leases are about these very claims. */
+  isSameRefresh: boolean
   doctor: Doctor | null
   items: Item[]
   ready: string[]

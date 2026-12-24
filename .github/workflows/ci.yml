@@ -27,8 +27,9 @@ jobs:
         run: claude plugin validate --strict .
       - name: Validate and test each mod
         # Every folder at the root that holds a plugin manifest, whether or not
-        # the marketplace lists it yet. One that fails, or none found, fails the
-        # job. The type-check (tsc -p <mod>) runs on a developer's machine: the
+        # the marketplace lists it yet. A folder whose name starts with a dot is
+        # left out: ./* does not match it. One that fails, or none found, fails
+        # the job. The type-check (tsc -p <mod>) runs on a developer's machine: the
         # declarations it needs are written beside a mod only by an interactive
         # session, so a runner has none to check against.
         run: |
