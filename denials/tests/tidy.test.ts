@@ -53,6 +53,35 @@ function filled(size: number, ...given: [string, unknown][]): [string, unknown][
   return [...given, ...Array.from({ length: size - given.length }, (_, at): [string, unknown] => [`new-${at}`, { ...ZERO, at: NOW - 1 }])]
 }
 
+/** Tallies all old enough to go, `old-0` written longest ago. */
+function olds(size: number): [string, unknown][] {
+  return Array.from({ length: size }, (_, at): [string, unknown] => [`old-${at}`, { ...ZERO, at: OLD - size + at }])
+}
+
+/** The same store for a session whose list of keys, once taken, reaches it only after `meanwhile` is through. */
+function afterList($: World, meanwhile: () => unknown): World {
+  const keys = async () => {
+    const listed = await $.store.keys()
+    await meanwhile()
+    return listed
+  }
+  return { ...$, store: { ...$.store, keys } }
+}
+
+/** The same store for a session that has made its pick, and reads the first of it again only after `meanwhile` is through. */
+function afterPick($: World, meanwhile: () => unknown): World {
+  let isHeld = true
+  const get = async (key: string, options?: { isVersioned: true }) => {
+    if (options === undefined) return $.store.get(key)
+    if (isHeld) {
+      isHeld = false
+      await meanwhile()
+    }
+    return $.store.get(key, options)
+  }
+  return { ...$, store: { ...$.store, get } } as unknown as World
+}
+
 const inTime = () => false
 
 describe('the cleanup', () => {
@@ -98,6 +127,83 @@ describe('the cleanup', () => {
     await Promise.all([tidy($, 'one', inTime), tidy($, 'two', inTime)])
     expect(held.size).toBe(SESSIONS)
     expect([...held.keys()].filter(key => key.startsWith('old-'))).toEqual(['old-3', 'old-4', 'old-5'])
+  })
+
+  test('one that lists the store before another removes the first keeps to the cap with it', async () => {
+    const { $, held } = shared(olds(SESSIONS + 2))
+    let tell = () => {}
+    const isFirstGone = new Promise<void>(resolve => {
+      tell = resolve
+    })
+    const second = tidy(afterList($, () => isFirstGone), 'two', inTime)
+    // The first session removes one, then waits until the second is through before it goes on to its next.
+    const remove = async (key: string, options: { ifVersion: number }) => {
+      const answer = await $.store.delete(key, options)
+      tell()
+      await second
+      return answer
+    }
+    await tidy({ ...$, store: { ...$.store, delete: remove } } as unknown as World, 'one', inTime)
+    await second
+    expect(held.size).toBe(SESSIONS)
+    expect(held.has('old-1')).toBe(false)
+    expect(held.has('old-2')).toBe(true)
+  })
+
+  test('three that list the store before any of them removes keep to the cap', async () => {
+    const { $, held } = shared(olds(SESSIONS + 3))
+    const two = afterList($, () => tidy($, 'three', inTime))
+    await tidy(afterList($, () => tidy(two, 'two', inTime)), 'one', inTime)
+    expect(held.size).toBe(SESSIONS)
+  })
+
+  test('one whose own tally is among the oldest picks the same ones as another, whichever is through first', async () => {
+    const ownWaits = shared(olds(SESSIONS + 2))
+    await tidy(afterPick(ownWaits.$, () => tidy(ownWaits.$, 'other', inTime)), 'old-0', inTime)
+    expect(ownWaits.held.size).toBe(SESSIONS)
+
+    const otherWaits = shared(olds(SESSIONS + 2))
+    await tidy(afterPick(otherWaits.$, () => tidy(otherWaits.$, 'old-0', inTime)), 'other', inTime)
+    expect(otherWaits.held.size).toBe(SESSIONS)
+  })
+
+  test('removes nothing when so many are gone by the time it reads that the cap is not reached', async () => {
+    const { $, held } = shared(olds(SESSIONS + 2))
+    const gone = () => ['old-0', 'old-1', 'old-2'].forEach(key => held.delete(key))
+    await tidy(afterList($, gone), 'own', inTime)
+    expect(held.size).toBe(SESSIONS - 1)
+  })
+
+  test('what it cannot read stays, and counts as held', async () => {
+    const { $, held } = shared([['newer form', { version: 9, at: OLD }], ['empty', null], ...olds(SESSIONS)])
+    await tidy($, 'own', inTime)
+    expect(held.size).toBe(SESSIONS)
+    expect(held.has('newer form')).toBe(true)
+    expect(held.has('empty')).toBe(true)
+    expect(held.has('old-1')).toBe(false)
+  })
+
+  test('removes no other one for a pick that was written or is gone meanwhile', async () => {
+    const refused = shared(olds(SESSIONS + 2))
+    refused.world.between = key => {
+      if (key === 'old-0') refused.write(key, { ...ZERO, at: NOW })
+    }
+    await tidy(refused.$, 'own', inTime)
+    expect(refused.held.size).toBe(SESSIONS + 1)
+    expect(refused.held.has('old-0')).toBe(true)
+    expect(refused.held.has('old-2')).toBe(true)
+
+    const gone = shared(olds(SESSIONS + 2))
+    await tidy(afterPick(gone.$, () => gone.held.delete('old-0')), 'own', inTime)
+    expect(gone.held.size).toBe(SESSIONS)
+    expect(gone.held.has('old-2')).toBe(true)
+  })
+
+  test('a pick that carries another time when it is read again stays, also when that time is old', async () => {
+    const { $, held, write } = shared(olds(SESSIONS + 1))
+    await tidy(afterPick($, () => write('old-0', { ...ZERO, at: OLD })), 'own', inTime)
+    expect(held.has('old-0')).toBe(true)
+    expect(held.size).toBe(SESSIONS + 1)
   })
 
   test('a tally its session writes just before it is read again stays', async () => {

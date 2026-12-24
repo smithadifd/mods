@@ -34,7 +34,7 @@ The list of calls is held by the running session and is never stored, because th
 
 The mod's own store, one file that your sessions share, gets counts only, under the session's id: denied, asked, asks with nobody named to answer them, counts by tool name, denials by kind of decider, and the time they were written. No command, path, rule or reason is stored. A session that restarts under the same id carries on from its counts.
 
-The store is cleaned up when a session adds its first counts and more than 500 sessions are held. Then only counts last written more than 30 days ago go, the oldest first, down to 500; the rest stay, even past 500. A session that is still running and finds its counts gone writes them again at the end of its next turn.
+The store is cleaned up when a session adds its first counts and more than 500 sessions are held. Then only counts last written more than 30 days ago go, the oldest first, down to 500; the rest stay, even past 500. Cleanups that overlap keep to the same 500, unless the computer's clock is set back by more than 30 days while they run. A session that is still running and finds its counts gone writes them again at the end of its next turn.
 
 Nothing waits long for the store. If it does not answer when a session starts, the session counts from zero and its counts are not stored, so a smaller number never replaces the one held. If it does not answer when a session ends, the session ends after a second and the last counts may be missing.
 
