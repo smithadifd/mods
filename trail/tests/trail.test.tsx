@@ -285,6 +285,18 @@ for (const surface of SURFACES) {
       for (const words of seen) for (const mark of [...MARKS, 'secret-plan', 'example.com']) expect(words).not.toContain(mark)
     })
 
+    test('a search with no path leaves nothing of its pattern, even one that reads as a path', async ($, on) => {
+      const { world: is, clock } = world(on, {
+        rows: [row(readOf('/work/app/a.ts'), use('Grep', { pattern: '/work/app/sought-by-grep' }), use('Glob', { pattern: '/work/app/sought-by-glob/**' }))],
+      })
+      await openPane($, clock)
+      const words = await wordsOf($, surface)
+      for (const seen of [words, JSON.stringify(kept(is)), await footer($, surface)]) expect(seen.match(/sought-by-\w+/)?.[0]).toBeUndefined()
+      expect(words).toContain('a.ts')
+      expect(words).toContain('2 file calls named no full path')
+      expect(kept(is).unnamed).toBe(2)
+    })
+
     test('a long list folds and opens', async ($, on) => {
       const { clock } = world(on, { rows: [row(...Array.from({ length: 11 }, (_, at) => readOf(`/work/app/f${at}.ts`)))] })
       await openPane($, clock)

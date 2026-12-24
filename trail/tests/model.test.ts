@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { TrailKind, TrailTouch } from '../types'
 import { isKeptHere, loadedOf } from '../hooks/loaded'
-import { NO_TRAIL, OUTSIDE, ago, areasOf, bar, clean, cut, cutStart, mergeTouches, pathOf, placed, segmentOf, sift, tokens, under, without } from '../hooks/model'
+import { NO_TRAIL, OUTSIDE, PATH_FIELDS, ago, areasOf, bar, clean, cut, cutStart, mergeTouches, pathOf, placed, segmentOf, sift, tokens, under, without } from '../hooks/model'
 import { BREAKDOWN, ROWS, editOf, readOf, row, use } from './engine'
 
 function touch(path: string, kinds: TrailKind[] = ['read'], area = '/work/app', isAgentOnly = false): TrailTouch {
@@ -39,6 +39,35 @@ describe('what is taken from a row', () => {
     const rows = [trap({ toolUses: [call('Read', { file_path: '/work/a.ts' }), call('Write', { file_path: '/work/b.ts' }), call('Bash', {}), call('WebFetch', {})] }, 'row')]
     expect(sift(rows).touches.map(one => one.path)).toEqual(['/work/a.ts', '/work/b.ts'])
     expect(touched).toEqual([])
+  })
+
+  test('of a file call only its own path field is looked at, also when that field is absent', () => {
+    expect(Object.keys(PATH_FIELDS).sort()).toEqual(['Edit', 'Glob', 'Grep', 'NotebookEdit', 'Read', 'Write'])
+    const others = ['file_path', 'notebook_path', 'path', 'pattern', 'glob', 'content', 'old_string', 'new_string', 'new_source', 'description']
+    for (const [tool, { field }] of Object.entries(PATH_FIELDS)) {
+      for (const isNamed of [true, false]) {
+        const looked: string[] = []
+        /** Holds `known`, and records a look at any field but those in `allowed`, or at the list of its fields. */
+        const watched = (known: Record<string, unknown>, allowed: readonly string[]): Record<string, unknown> => {
+          const look = (key: string | symbol): void => {
+            if (!allowed.includes(String(key))) looked.push(String(key))
+          }
+          return new Proxy(known, {
+            get: (target, key) => (look(key), Reflect.get(target, key) as unknown),
+            has: (target, key) => (look(key), Reflect.has(target, key)),
+            getOwnPropertyDescriptor: (target, key) => (look(key), Reflect.getOwnPropertyDescriptor(target, key)),
+            ownKeys: target => (look('every field'), Reflect.ownKeys(target)),
+          })
+        }
+        // Every other field holds a full path, so one that was taken would be listed.
+        const input: Record<string, unknown> = Object.fromEntries(others.filter(one => one !== field).map(one => [one, `/work/not-this/${one}`]))
+        if (isNamed) input[field] = '/work/this.ts'
+        const call = watched({ tool, input: watched(input, [field]), result: '/work/not-this/result', text: '/work/not-this/text' }, ['tool', 'input', 'isError', 'agentId'])
+        const found = sift([watched({ toolUses: [call], text: '/work/not-this/said' }, ['toolUses'])])
+        expect([tool, isNamed, looked]).toEqual([tool, isNamed, []])
+        expect([tool, found.touches.map(one => one.path), found.unnamed, found.unreadable]).toEqual([tool, isNamed ? ['/work/this.ts'] : [], isNamed ? 0 : 1, 0])
+      }
+    }
   })
 
   test('a failed call is left out, whatever the tool', () => {
