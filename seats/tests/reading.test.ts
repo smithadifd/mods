@@ -42,17 +42,40 @@ describe('the parser', () => {
       folder: ['work/garden', '', './garden', '/work\ngarden', `/${'a'.repeat(4096)}`, 7],
       model: ['', 'model\u001b[31m', 'm'.repeat(201), 7],
       effort: ['High', 'extreme', '', Number.NaN, null],
-      tokens: [-1, 1.5, '42000', null],
-      window: [0, -1, 1.5, '200000', null],
+      tokens: [-1, 1.5, 2 ** 53, '42000', null],
+      window: [0, -1, 1.5, 2 ** 53, '200000', null],
       state: ['Busy', 'done', '', null],
       costEstimateUsd: [-0.01, '0.75', Number.POSITIVE_INFINITY, null],
-      lastActivityAt: [-1, 1.5, '2030-01-15T12:00:00.000Z', null],
-      writtenAt: [NOW + 0.5, '2030-01-15T12:00:00.000Z', null],
+      lastActivityAt: [-1, 1.5, 2 ** 53, '2030-01-15T12:00:00.000Z', null],
+      writtenAt: [NOW + 0.5, 2 ** 53, '2030-01-15T12:00:00.000Z', null],
     }
     for (const [field, values] of Object.entries(wrong)) {
       for (const value of values) {
         expect(parseReading(KEY, { ...FULL, [field]: value }), `${field}: ${String(value)}`).toBeNull()
       }
+    }
+  })
+
+  test('drops a folder or a model with a control character, the ends of both ranges included', () => {
+    for (const code of [0x00, 0x0a, 0x1b, 0x1f, 0x7f, 0x80, 0x9b, 0x9f]) {
+      const mark = String.fromCharCode(code)
+      const name = `character ${code.toString(16)}`
+      expect(parseReading(KEY, { ...FULL, folder: `/work${mark}garden` }), `folder, ${name}`).toBeNull()
+      expect(parseReading(KEY, { ...FULL, model: `model${mark}a` }), `model, ${name}`).toBeNull()
+    }
+  })
+
+  test('takes the characters next to the control ones, the longest folder and model, and the largest count', () => {
+    for (const [field, value] of [
+      ['folder', '/work/garden shed'],
+      ['folder', '/work/garden~'],
+      ['folder', '/work/garden\u00a0shed'],
+      ['folder', `/${'a'.repeat(4095)}`],
+      ['model', 'model ~\u00a0a'],
+      ['model', 'm'.repeat(200)],
+      ['tokens', 2 ** 53 - 1],
+    ] as const) {
+      expect(parseReading(KEY, { ...FULL, [field]: value })?.[field], field).toBe(value)
     }
   })
 
@@ -101,6 +124,9 @@ describe('the writer', () => {
       expect(toStored({ ...FULL, [field]: undefined }), field).toBeNull()
     }
     expect(toStored({ ...FULL, folder: 'garden' })).toBeNull()
+    for (const field of ['lastActivityAt', 'writtenAt']) {
+      expect(toStored({ ...FULL, [field]: 2 ** 53 }), `${field}: 2 ** 53`).toBeNull()
+    }
   })
 
   test('has a key for a plain session id only', () => {

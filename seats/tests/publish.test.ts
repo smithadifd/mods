@@ -145,6 +145,21 @@ describe('a change', () => {
     expect(own(at)?.state).toBe('idle')
     expect(writes(at)).toHaveLength(3)
   })
+
+  test('that is none, heard while a write is under way, does not cost the interval its own write', async ($, on) => {
+    const at = world(on)
+    await start($, at)
+    await at.clock.advance(MINUTE - 1_000)
+    const gate = at.hold('store.set')
+    await become($, at, 'busy')
+    expect(gate.isReached()).toBe(true)
+    await at.clock.advance(1_000)
+    await measure($, at)
+    gate.release()
+    await at.clock.settle()
+    expect(own(at)).toMatchObject({ state: 'busy', lastActivityAt: NOW + MINUTE - 1_000, writtenAt: NOW + MINUTE })
+    expect(writes(at)).toHaveLength(3)
+  })
 })
 
 describe('the effort', () => {
@@ -325,9 +340,19 @@ describe('a call that never settles', () => {
     expect(own(at)?.state).toBe('busy')
   })
 
-  for (const call of ['store.get', 'session.usage', 'session.model', 'session.info', 'store.keys'] as const) {
+  for (const call of [
+    'store.get',
+    'session.id',
+    'session.root',
+    'session.usage',
+    'session.model',
+    'session.info',
+    'store.keys',
+  ] as const) {
     test(`to ${call} holds back no later write`, async ($, on) => {
       const at = world(on)
+      // The look at the other readings asks for the session's id first, the write after it.
+      if (call === 'session.id') at.hold(call)
       const gate = at.hold(call)
       await start($, at)
       expect(gate.isReached()).toBe(true)
@@ -338,6 +363,18 @@ describe('a call that never settles', () => {
       expect(own(at)?.state).toBe('waiting')
     })
   }
+
+  test('to session.info holds back the first reading for five seconds, and it goes out without the state', async ($, on) => {
+    const at = world(on)
+    const gate = at.hold('session.info')
+    await start($, at)
+    expect(gate.isReached()).toBe(true)
+    await at.clock.advance(4_999)
+    expect(at.keys()).toEqual([])
+    await at.clock.advance(1)
+    const { state: _state, ...rest } = AT_REST
+    expect(own(at)).toStrictEqual({ ...rest, lastActivityAt: NOW + 5_000, writtenAt: NOW + 5_000 })
+  })
 
   for (const call of ['session.id', 'store.get', 'store.set'] as const) {
     test(`to ${call} holds up no start, no request, no measurement and no change of state`, async ($, on) => {
@@ -397,8 +434,18 @@ describe('the end', () => {
   test('is waited for: the reading is gone when the session has ended', async ($, on) => {
     const at = world(on)
     await start($, at)
-    await $.session.end({ reason: 'other', sessionId: 'session-a', resume: { id: 'session-a' } })
-    expect(at.keys()).toEqual([])
+    const gate = at.hold('store.delete')
+    let keysAtEnd: string[] | null = null
+    const ending = $.session
+      .end({ reason: 'other', sessionId: 'session-a', resume: { id: 'session-a' } })
+      .then(() => (keysAtEnd = at.keys()))
+    await at.clock.settle()
+    expect(gate.isReached()).toBe(true)
+    expect(keysAtEnd).toBeNull()
+    // The clock stands still: the end goes on because the removal is through.
+    gate.release()
+    await ending
+    expect(keysAtEnd).toEqual([])
   })
 
   test('that the store refuses still ends the session', async ($, on) => {
@@ -504,6 +551,18 @@ describe('after /clear or a resume in the same window', () => {
     await interval(at)
     expect(at.keys()).toEqual([])
     await interval(at)
+    expect(at.keys()).toEqual([OWN])
+  })
+
+  test('the same id bound again publishes with its next request also when the model is never answered', async ($, on) => {
+    const at = world(on)
+    await start($, at)
+    await end($, at, 'resume')
+    const gate = at.hold('session.model')
+    await request($, at)
+    expect(gate.isReached()).toBe(true)
+    expect(at.keys()).toEqual([])
+    await givenUp(at)
     expect(at.keys()).toEqual([OWN])
   })
 
@@ -626,6 +685,31 @@ describe('a reading left behind', () => {
     expect(at.keys()).toEqual(['reading:stuck', OWN])
   })
 
+  test('goes also when the removal of another one never settles', async ($, on) => {
+    const at = world(on, { 'reading:stuck': written(2 * DAY), 'reading:dead': written(2 * DAY) })
+    const gate = at.hold('store.delete', 'reading:stuck')
+    await start($, at)
+    expect(gate.isReached()).toBe(true)
+    expect(at.keys()).toEqual(['reading:stuck', 'reading:dead', OWN])
+    await givenUp(at)
+    expect(at.keys()).toEqual(['reading:stuck', OWN])
+  })
+
+  for (const call of ['session.id', 'store.keys'] as const) {
+    test(`stays until the next start when ${call} is answered only after the look was given up`, async ($, on) => {
+      const at = world(on, { 'reading:dead': written(2 * DAY) })
+      const gate = at.hold(call)
+      await start($, at)
+      expect(gate.isReached()).toBe(true)
+      await givenUp(at)
+      gate.release()
+      await at.clock.settle()
+      expect(at.keys()).toEqual(['reading:dead', OWN])
+      await start($, at)
+      expect(at.keys()).toEqual([OWN])
+    })
+  }
+
   test('by this very session is written over, not removed', async ($, on) => {
     const at = world(on, { [OWN]: written(2 * DAY) })
     await start($, at)
@@ -726,12 +810,16 @@ describe('with publishing off', () => {
     expect(at.calls).toHaveLength(before)
   })
 
-  test('a removal that never settles does not hold up the session\'s start', OFF, async ($, on) => {
-    const at = world(on, { [OWN]: AT_REST })
-    at.hold('store.delete')
-    // Awaited with the clock standing still; given up after five seconds, tried again a minute later.
-    await start($, at)
-    await interval(at, 2)
-    expect(at.keys()).toEqual([])
-  })
+  for (const call of ['session.id', 'store.delete'] as const) {
+    test(`a removal that never settles at ${call} does not hold up the session's start, and is tried again`, OFF, async ($, on) => {
+      const at = world(on, { [OWN]: AT_REST })
+      const gate = at.hold(call)
+      // Awaited with the clock standing still; given up after five seconds, tried again a minute later.
+      await start($, at)
+      expect(gate.isReached()).toBe(true)
+      expect(at.keys()).toEqual([OWN])
+      await interval(at, 2)
+      expect(at.keys()).toEqual([])
+    })
+  }
 })
