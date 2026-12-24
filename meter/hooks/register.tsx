@@ -5,7 +5,7 @@ import { drawBand, drawMeter, drawnWidth, printedWidth } from './draw'
 import type { Ui } from './draw'
 import { linesFrom, nextSent, passedLine, rankOf, toReading } from './meter'
 import type { Lines } from './meter'
-import { bandText, meterSegments, roomIn, toastText } from './text'
+import { bandText, columnsOf, meterSegments, roomIn, toastText } from './text'
 
 const reading = atom({ plugin: 'meter', key: 'reading' } as const, null)
 const sent = atom({ plugin: 'meter', key: 'sent' } as const, null)
@@ -118,7 +118,7 @@ export const register: Register = (on, options) => {
     const beneath = await next(e)
     if (!isFooterOn || (isStatusOn && e.surface === 'terminal')) return beneath
     // Claude Code draws the modes joined, and nothing at all where there are none.
-    return withMeter($, $.ui.resolve(e), beneath, lines, e.viewport?.columns, e.props.modes.join(' & ').length)
+    return withMeter($, $.ui.resolve(e), beneath, lines, e.viewport?.columns, columnsOf(e.props.modes.join(' & ')))
   })
 
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {

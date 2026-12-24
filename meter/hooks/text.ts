@@ -1,6 +1,6 @@
 // The words: a reading as the short texts a person reads, and how they shrink to fit.
 import type { Line, PlanWindow, Reading, Sent, Setting } from '../types'
-import { contextTone, isChanged, isSmallWindow, paceOf, passedLine, planTone, zoneOf } from './meter'
+import { contextTone, isChanged, isSmallWindow, paceOf, passedLine, planTone, shownPercent, zoneOf } from './meter'
 import type { Lines, Tone } from './meter'
 
 const LABEL: Record<string, string> = {
@@ -20,6 +20,16 @@ export const SEPARATOR = ' · '
 // Assumed where a surface has not measured itself.
 const DEFAULT_COLUMNS = 80
 const MAX_MODEL_NAME = 20
+
+// Characters that take two columns: East Asian scripts, full-width forms and emoji.
+const WIDE =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Emoji_Presentation}/gu
+
+/** How many columns a text takes; where that is not certain, rather too many than too few. */
+export function columnsOf(text: string): number {
+  const wide = text.match(WIDE) ?? []
+  return wide.reduce((sum, one) => sum + 2 - one.length, text.length)
+}
 
 /** 182000 -> "182k", 1000000 -> "1M", 950 -> "950". */
 export function compact(n: number): string {
@@ -43,7 +53,7 @@ export function span(ms: number): string {
 export type PlanForm = 'full' | 'mid' | 'short' | 'bare'
 
 export function planText(planWindow: PlanWindow, now: number, form: PlanForm = 'full'): string {
-  const used = `${LABEL[planWindow.kind] ?? planWindow.kind} ${Math.round(planWindow.percentUsed)}%`
+  const used = `${LABEL[planWindow.kind] ?? planWindow.kind} ${shownPercent(planWindow)}%`
   if (form === 'bare') return used
   const pace = paceOf(planWindow, now)
   const resets = planWindow.resetsAt === null ? Number.NaN : Date.parse(planWindow.resetsAt)
@@ -127,9 +137,17 @@ type Shape = {
   cost: 'full' | 'short' | 'none'
   model: 'full' | 'short' | 'none'
   isContextAlone: boolean
+  isCostOut: boolean
 }
 
-const WIDEST: Shape = { plan: 'full', isContextShort: false, cost: 'full', model: 'full', isContextAlone: false }
+const WIDEST: Shape = {
+  plan: 'full',
+  isContextShort: false,
+  cost: 'full',
+  model: 'full',
+  isContextAlone: false,
+  isCostOut: false,
+}
 
 // What goes as the room shrinks, least useful first. Each step is on top of the ones above it.
 const STEPS: readonly Partial<Shape>[] = [
@@ -143,6 +161,8 @@ const STEPS: readonly Partial<Shape>[] = [
   { plan: 'fullest' },
   { model: 'none' },
   { isContextAlone: true },
+  // What is left after the last step may be cut by the terminal, and a cut would take the "est." off a cost.
+  { isCostOut: true },
 ]
 
 function segmentsIn(shape: Shape, { reading, sent }: Figures, lines: Lines, now: number): Segment[] {
@@ -162,9 +182,10 @@ function segmentsIn(shape: Shape, { reading, sent }: Figures, lines: Lines, now:
     const form = shape.plan === 'fullest' ? 'bare' : shape.plan
     for (const one of windows) plan.push({ text: planText(one, now, form), tone: planTone(one, now), isBold: false })
 
-    // Off a plan the cost is what is being spent, so it is not dropped for width.
+    // Off a plan the cost is what is being spent, so it stays until it does not fit by itself.
     const isOnPlan = reading.planWindows.length > 0
-    const text = isOnPlan && shape.cost === 'none' ? null : costText(reading, shape.cost !== 'full')
+    const isLeftOut = shape.isCostOut || (isOnPlan && shape.cost === 'none')
+    const text = isLeftOut ? null : costText(reading, shape.cost !== 'full')
     if (text !== null) cost.push({ text, tone: isOnPlan ? 'subtle' : null, isBold: false })
   }
   if (sent !== null && shape.model !== 'none') {
@@ -179,7 +200,7 @@ function segmentsIn(shape: Shape, { reading, sent }: Figures, lines: Lines, now:
 }
 
 export function widthOf(segments: readonly Segment[]): number {
-  const texts = segments.reduce((sum, one) => sum + one.text.length, 0)
+  const texts = segments.reduce((sum, one) => sum + columnsOf(one.text), 0)
   return texts + SEPARATOR.length * Math.max(0, segments.length - 1)
 }
 
@@ -192,7 +213,11 @@ export function roomIn(columns: number | undefined, taken: number): number {
   return room - (taken > 0 ? taken + SEPARATOR.length : 0)
 }
 
-/** The meter, one segment per part so each takes its own color, in the widest form that fits `room`. */
+/**
+ * The meter, one segment per part so each takes its own color, in the widest form
+ * that fits `room`. Where none fits, the context or a plan window is given all the
+ * same, for the terminal to cut; a cost never is.
+ */
 export function meterSegments(figures: Figures, lines: Lines, now: number, room: number): Segment[] {
   let shape = WIDEST
   let segments = segmentsIn(shape, figures, lines, now)

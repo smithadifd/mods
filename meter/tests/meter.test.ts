@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { drawnWidth, printedWidth } from '../hooks/draw'
 import { contextTone, isChanged, linesFrom, nextSent, paceOf, passedLine, planTone, rankOf, toReading, zoneOf } from '../hooks/meter'
-import { bandText, compact, contextText, costText, meterSegments, modelName, modelText, planText, roomIn, span, toastText, widthOf } from '../hooks/text'
+import { bandText, columnsOf, compact, contextText, costText, meterSegments, modelName, modelText, planText, roomIn, span, toastText, widthOf } from '../hooks/text'
 import type { Reading, Sent, Setting } from '../types'
 
 const HOUR = 3_600_000
@@ -161,6 +161,49 @@ describe('tones', () => {
     // 12h left of 7d, half unused: expires at the reset.
     expect(planTone({ kind: 'seven_day', percentUsed: 50, resetsAt: at(12 * HOUR) }, NOW)).toBe('suggestion')
     expect(planTone({ kind: 'seven_day', percentUsed: 30, resetsAt: at(120 * HOUR) }, NOW)).toBe('success')
+  })
+
+  test('plan-window color goes by the share that is drawn', () => {
+    const drawn = (percentUsed: number) => {
+      const one = { kind: 'spend_limit', percentUsed, resetsAt: null }
+      return [planText(one, NOW), planTone(one, NOW)]
+    }
+    expect([89.4, 89.5, 89.6].map(drawn)).toEqual([
+      ['spend 89%', 'warning'],
+      ['spend 90%', 'error'],
+      ['spend 90%', 'error'],
+    ])
+    expect([74.4, 74.5, 74.6].map(drawn)).toEqual([
+      ['spend 74%', 'success'],
+      ['spend 75%', 'warning'],
+      ['spend 75%', 'warning'],
+    ])
+  })
+
+  test('"fast" goes by the share that is drawn', () => {
+    // Two hours left of five: 60% elapsed, so 70% is ten points ahead.
+    const drawn = (percentUsed: number) => {
+      const one = { kind: 'five_hour', percentUsed, resetsAt: at(2 * HOUR) }
+      return [planText(one, NOW, 'short'), planTone(one, NOW)]
+    }
+    expect([69.4, 69.5, 69.6].map(drawn)).toEqual([
+      ['5h 69%', 'success'],
+      ['5h 70% fast', 'warning'],
+      ['5h 70% fast', 'warning'],
+    ])
+  })
+
+  test('"spare" goes by the share that is drawn', () => {
+    // One day left of seven, with 40% unused at 60%.
+    const drawn = (percentUsed: number) => {
+      const one = { kind: 'seven_day', percentUsed, resetsAt: at(24 * HOUR) }
+      return [planText(one, NOW, 'short'), planTone(one, NOW)]
+    }
+    expect([60.4, 60.5, 60.6].map(drawn)).toEqual([
+      ['7d 60% spare', 'suggestion'],
+      ['7d 61%', 'success'],
+      ['7d 61%', 'success'],
+    ])
   })
 })
 
@@ -336,10 +379,65 @@ describe('fitting the row', () => {
     expect(line({ reading: { ...FULL, planWindows }, sent: null }, 30)).toBe('5h 50% · ctx 182k/300k')
   })
 
-  test('with no context figure the one figure left stays, however small the room', () => {
-    const fresh: Reading = { ...FULL, tokens: null }
-    expect(line({ reading: fresh, sent: sentAs(HIGH) }, 3)).toBe('7d 61%')
-    expect(line({ reading: { ...fresh, planWindows: [] }, sent: sentAs(HIGH) }, 3)).toBe('$2.50 est.')
+  test('with no context figure a plan window stays, however small the room', () => {
+    expect(line({ reading: { ...FULL, tokens: null }, sent: sentAs(HIGH) }, 3)).toBe('7d 61%')
+  })
+
+  test('a cost by itself is drawn whole or not at all', () => {
+    const spent: Reading = { ...reading(null), costUsd: 2.5 }
+    const unknown: Reading = { ...spent, hasUnknownPrice: true }
+    for (const [figure, text] of [
+      [spent, '$2.50 est.'],
+      [unknown, '$2.50? est.'],
+    ] as const) {
+      const figures = { reading: figure, sent: null }
+      expect(line(figures, text.length)).toBe(text)
+      for (const room of [text.length - 1, 1, 0, -1, -40]) expect(meterSegments(figures, LINES, NOW, room)).toEqual([])
+    }
+  })
+
+  test('a cost beside the model outlasts it, and then goes whole', () => {
+    const figures = { reading: { ...reading(null), costUsd: 2.5 }, sent: sentAs(HIGH) }
+    const both = '$2.50 est. · sample 4.2 high'
+    const cost = '$2.50 est.'
+    expect(line(figures, both.length)).toBe(both)
+    expect(line(figures, both.length - 1)).toBe(cost)
+    expect(line(figures, cost.length)).toBe(cost)
+    for (const room of [cost.length - 1, 0, -1]) expect(meterSegments(figures, LINES, NOW, room)).toEqual([])
+  })
+
+  test('in every room, whatever the figures, a cost has its label and its row fits', () => {
+    const faults: string[] = []
+    let withCost = 0
+    for (const planWindows of [[], FULL.planWindows.slice(0, 1), FULL.planWindows]) {
+      for (const tokens of [null, 182_000, 312_000, 372_000]) {
+        for (const costUsd of [null, 0.004, 2.5, 123.4]) {
+          for (const hasUnknownPrice of [false, true]) {
+            for (const sent of [null, sentAs(HIGH), sentAs(HIGH, { ...HIGH, effort: 'low' })]) {
+              const figures = { reading: { ...FULL, planWindows, tokens, costUsd, hasUnknownPrice }, sent }
+              for (let room = 0; room <= 100; room += 1) {
+                const text = line(figures, room)
+                if (!text.includes('$')) continue
+                withCost += 1
+                const unlabelled = text.replace(/\$\d+(\.\d\d)?\??( list| list-price)? est\./g, '')
+                if (unlabelled.includes('$') || text.length > room) faults.push(`${room}: ${text}`)
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(faults).toEqual([])
+    expect(withCost > 0).toBe(true)
+  })
+
+  test('characters two columns wide count as two', () => {
+    expect(['abc', 'é · …', '試験', '한글', 'ｆ', '✅', '🚀'].map(columnsOf)).toEqual([3, 5, 4, 4, 2, 2, 2])
+    expect(printedWidth('試験\tab')).toBe(14)
+    expect(drawnWidth({ type: 'Box', children: ['試験', { type: 'Button', props: { label: '試' } }] }, 0)).toBe(6)
+    const figures = { reading: { ...reading(null), costUsd: 2.5 }, sent: sentAs({ model: '試験', effort: 'high' }) }
+    expect(line(figures, 22)).toBe('$2.50 est. · 試験 high')
+    expect(line(figures, 21)).toBe('$2.50 est.')
   })
 
   test('the pace words go before the model does', () => {

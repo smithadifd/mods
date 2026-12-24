@@ -313,6 +313,56 @@ describe('the cost', () => {
     expect(await footers($)).toEqual(onBoth('5h 10% · $2.50 list-price est., a price unknown'))
   })
 
+  /** What a row of `columns` shows of a text that is cut at its end. */
+  const cutAt = (text: string, columns: number) => (text.length > columns ? `${text.slice(0, columns - 1)}…` : text)
+  const isBareAmount = (shown: string) => shown.replace(/\$2\.50 est/g, '').includes('$')
+  // At 80 columns the meter has 60, less the line beneath and a separator: the cost's ten fit up to 47.
+  const LENGTHS = [10, 47, 48, 57, 60, 66, 67, 68, 70, 72, 76, 80, 120]
+
+  test('is never left without its label beside a long line, on both surfaces', async ($, on) => {
+    engine(on)
+    await $.session.measure(measured(undefined, { cost: { usd: 2.5 } }))
+    for (const surface of SURFACES) {
+      for (const length of LENGTHS) {
+        const label = 'm'.repeat(length)
+        const ui = await $.ui.mount({ ...FOOTER, props: { modes: [label] }, ...wide(80), surface })
+        const drawn = words(await ui.drawn())
+        await ui.unmount()
+        expect(isBareAmount(cutAt(drawn.replace('<engine>', label), 80))).toBe(false)
+        expect(drawn).toBe(length <= 47 ? '<engine> · $2.50 est.' : '<engine>')
+      }
+    }
+  })
+
+  test("is never left without its label beside a person's own status line", { options: { statusLine: true } }, async ($, on) => {
+    engine(on)
+    await $.session.measure(measured(undefined, { cost: { usd: 2.5 } }))
+    const beside = async (text: string) => {
+      const ui = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, text } })
+      const drawn = words(await ui.drawn())
+      await ui.unmount()
+      return drawn
+    }
+    for (const length of LENGTHS) {
+      const own = 'm'.repeat(length)
+      const drawn = await beside(own)
+      expect(isBareAmount(cutAt(drawn.replace('<engine>', own), 80))).toBe(false)
+      expect(drawn).toBe(length <= 47 ? '<engine> · $2.50 est.' : '<engine>')
+    }
+    // Forty characters of two columns each fill the row.
+    expect(await beside('試'.repeat(40))).toBe('<engine>')
+  })
+
+  test('leaves room for mode labels in characters two columns wide', async ($, on) => {
+    engine(on)
+    await $.session.measure(measured(undefined, { cost: { usd: 2.5 } }))
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...FOOTER, props: { modes: ['試'.repeat(40)] }, ...wide(80), surface })
+      expect(words(await ui.drawn())).toBe('<engine>')
+      await ui.unmount()
+    }
+  })
+
   test('is not drawn before anything is spent', async ($, on) => {
     engine(on)
     await $.session.measure(measured(40_000, { cost: { usd: 0 } }))

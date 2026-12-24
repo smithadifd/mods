@@ -2,7 +2,7 @@
 import type { Elements, RenderElement } from 'claude-code'
 
 import type { Line } from '../types'
-import { SEPARATOR } from './text'
+import { columnsOf, SEPARATOR } from './text'
 import type { Segment } from './text'
 
 /** The elements the meter draws with; the same names on both surfaces. */
@@ -11,16 +11,17 @@ export type Ui = Pick<Elements['terminal'], 'Box' | 'Button' | 'Text'>
 /** How many columns a line of a command's output takes, its colors and links left out. */
 export function printedWidth(output: string): number {
   const shown = output.replace(/\u001b\[[0-9;:]*m/g, '').replace(/\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
-  return Math.max(...shown.split('\n').map(line => line.length))
+  // A tab is counted at its widest.
+  return Math.max(...shown.replace(/\t/g, ' '.repeat(8)).split('\n').map(columnsOf))
 }
 
 /** How many columns a drawing takes, near enough: its words, with `engineWidth` for Claude Code's own part. */
 export function drawnWidth(node: unknown, engineWidth: number): number {
-  if (typeof node === 'string') return node.length
+  if (typeof node === 'string') return columnsOf(node)
   if (typeof node !== 'object' || node === null) return 0
   const { type, props, children } = node as { type?: unknown; props?: { label?: unknown }; children?: unknown }
   if (type === 'engine') return engineWidth
-  const label = typeof props?.label === 'string' ? props.label.length : 0
+  const label = typeof props?.label === 'string' ? columnsOf(props.label) : 0
   const inside: unknown[] = Array.isArray(children) ? children : []
   return inside.reduce((sum: number, child) => sum + drawnWidth(child, engineWidth), label)
 }

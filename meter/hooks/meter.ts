@@ -93,6 +93,11 @@ export function rankOf(line: Line | null): number {
   return line === 'handoff' ? 1 : 2
 }
 
+/** The share used as it is drawn. Colors and pace words go by it, so that they agree with the figure beside them. */
+export function shownPercent(planWindow: PlanWindow): number {
+  return Math.round(planWindow.percentUsed)
+}
+
 /**
  * Compares how much of a plan window is used with how much of it has elapsed.
  * "fast": usage runs ten or more points ahead of a straight line to the reset.
@@ -107,8 +112,9 @@ export function paceOf(planWindow: PlanWindow, now: number): Pace {
   if (Number.isNaN(resets) || resets <= now) return null
   const left = Math.min(resets - now, length)
   const elapsedPercent = (1 - left / length) * 100
-  if (planWindow.percentUsed - elapsedPercent >= 10) return 'fast'
-  if (left / length <= 0.2 && 100 - planWindow.percentUsed >= 40) return 'spare'
+  const used = shownPercent(planWindow)
+  if (used - elapsedPercent >= 10) return 'fast'
+  if (left / length <= 0.2 && 100 - used >= 40) return 'spare'
   return null
 }
 
@@ -137,9 +143,10 @@ export function contextTone(reading: Reading, lines: Lines): { tone: Tone; isBol
  * reset or three-quarters used, blue when headroom will expire unused.
  */
 export function planTone(planWindow: PlanWindow, now: number): Tone {
-  if (planWindow.percentUsed >= 90) return 'error'
+  const used = shownPercent(planWindow)
+  if (used >= 90) return 'error'
   const pace = paceOf(planWindow, now)
-  if (pace === 'fast' || planWindow.percentUsed >= 75) return 'warning'
+  if (pace === 'fast' || used >= 75) return 'warning'
   if (pace === 'spare') return 'suggestion'
   return 'success'
 }
