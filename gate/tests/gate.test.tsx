@@ -1,21 +1,15 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { READS } from '../hooks/commands'
-import { BAND, COMMAND, FOOTER, HEAD, MINE, OLD, PANE, START, checkJson, checksJson, engine, failed, json, out, partOf, pullJson, review, runJson, runsJson, world } from './world'
+import { BAND, COMMAND, FOOTER, HEAD, MINE, OLD, PANE, START, TURN, asks, checkJson, checksJson, engine, failed, json, out, partOf, pullJson, review, row, runJson, runsJson, said, sent, world } from './world'
 import type { World } from './world'
 
 const SURFACES = ['terminal', 'desktop'] as const
 const NONE = json(checksJson([]))
 const NO_RUNS = json(runsJson([]))
 
-/** Every text in a drawn tree, one line to a row, for a test that asks what is said and not where. */
-function said(node: unknown): string {
-  if (typeof node === 'string') return node
-  if (typeof node !== 'object' || node === null) return ''
-  const { type, props, children } = node as { type?: string; props?: { label?: string; flexDirection?: string }; children?: unknown[] }
-  const inner = (children ?? []).map(said).join(type !== 'Box' ? '' : props?.flexDirection === 'column' ? '\n' : ' ')
-  return inner === '' ? (props?.label ?? '') : inner
-}
+/** Two slow intervals: every fourth question is about the workflow runs, so one alone may not see the pull request. */
+const HALF_HOUR = 1_800_000
 
 describe('the pane and the status segment, on both surfaces', () => {
   const cases: { name: string; world: Partial<World>; segment: string | null; pane: RegExp[]; never?: RegExp }[] = [
@@ -206,17 +200,17 @@ describe('the band', () => {
     await made.clock.settle()
     for (const surface of SURFACES) {
       made.world = world()
-      await made.clock.advance(120_000)
+      await made.clock.advance(HALF_HOUR)
       const ui = await $.ui.mount({ ...BAND, surface })
       expect(await ui.find({ key: 'hide' }), surface).toBe(undefined)
 
       const next = surface === 'terminal' ? MOVED.pull : json(pullJson({ headRefOid: MINE, reviews: [review('bob', 'APPROVED', OLD, '2026-01-10T09:00:00Z')] }))
       made.world = world({ pull: next })
-      await made.clock.advance(120_000)
+      await made.clock.advance(HALF_HOUR)
       expect(said(await ui.drawn()), surface).toMatch(/! #7 moved after bob's review: 9f8e7d6 is now (?:1a2b3c4|5c4d3e2)/)
       await ui.press({ key: 'hide' })
       expect(await ui.find({ key: 'hide' }), surface).toBe(undefined)
-      await made.clock.advance(120_000)
+      await made.clock.advance(HALF_HOUR)
       expect(await ui.find({ key: 'hide' }), surface).toBe(undefined)
       await ui.unmount()
     }
@@ -232,28 +226,13 @@ describe('the band', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
     expect(await ui.find({ key: 'hide' })).toBeDefined()
     made.world = world()
-    await made.clock.advance(120_000)
+    await made.clock.advance(HALF_HOUR)
     expect(await ui.find({ key: 'hide' })).toBe(undefined)
     await ui.unmount()
   })
 })
 
 describe('under a merge command', () => {
-  const row = (id: string, command: string, isRunning = false) =>
-    ({
-      plugin: 'gate',
-      component: 'ToolUse',
-      requestId: id,
-      props: { tool_use_id: id, tool: 'Bash', input: { command }, isRunning, isErrored: false, isInterrupted: false },
-    }) as const
-  const sent = (id: string, command: string, agentId?: string) => ({
-    message: { type: 'assistant' as const, role: 'assistant' as const, content: [{ type: 'tool_use' as const, id, name: 'Bash', input: { command } }] },
-    door: 'response' as const,
-    origin: { kind: 'model' as const, model: 'a-model' },
-    uuid: `row-${id}`,
-    ...(agentId === undefined ? {} : { agentId }),
-  })
-
   test('the row keeps the gate as it stood when the command was sent', async ($, on) => {
     const made = engine(on, world({ pull: json(pullJson({ mergeStateStatus: 'UNKNOWN', state: 'MERGED' })) }))
     const command = `gh pr merge 7 --squash --match-head-commit ${HEAD}`
@@ -270,7 +249,7 @@ describe('under a merge command', () => {
       expect(await ui.keepsBeneath(), surface).toBe(true)
       await ui.unmount()
     }
-    expect(made.seen.find(argv => argv[2] === 'view')).toEqual(['gh', 'pr', 'view', '7', '--json', READS.pull[4]])
+    expect(made.seen.find(argv => argv[2] === 'view')).toEqual(['gh', 'pr', 'view', '7', '--json', READS.pullByNumber[5]])
   })
 
   test('a merge pinned to another head, or to none, says so', async ($, on) => {
@@ -336,32 +315,26 @@ describe('under a merge command', () => {
 describe('when it reads', () => {
   const pulls = (seen: string[][]): number => seen.filter(argv => partOf(argv) === 'pull').length
 
-  test('at the start, on the timer and after a turn, and runs nothing but its list', async ($, on) => {
+  test('at the start and on the timer, not after a turn, and runs nothing but its list', async ($, on) => {
     const made = engine(on, world())
     await $.session.start(START)
     await made.clock.settle()
     expect(pulls(made.seen)).toBe(1)
-    const turn = { answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
-    await $.turn.complete(turn)
-    await made.clock.settle()
-    expect(pulls(made.seen)).toBe(1)
-    await made.clock.advance(20_000)
-    await $.turn.complete({ ...turn, agentId: 'agent-1' })
-    await made.clock.settle()
-    expect(pulls(made.seen)).toBe(1)
-    await $.turn.complete(turn)
-    await made.clock.settle()
-    expect(pulls(made.seen)).toBe(2)
     await made.clock.advance(120_000)
-    expect(pulls(made.seen)).toBe(3)
+    await $.turn.complete(TURN)
+    await made.clock.settle()
+    expect(pulls(made.seen)).toBe(1)
+    await made.clock.advance(780_000)
+    expect(pulls(made.seen)).toBe(2)
     expect(made.seen.every(argv => partOf(argv) !== null)).toBe(true)
   })
 
   test('never in a session with nobody at the prompt', async ($, on) => {
     const made = engine(on, world())
     await $.session.start({ ...START, surface: null, isInteractive: false })
-    await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
-    await made.clock.advance(600_000)
+    await $.turn.complete(TURN)
+    await $.session.append(sent('call-0', 'gh pr merge 7'))
+    await made.clock.advance(3_600_000)
     expect(made.seen).toEqual([])
   })
 
@@ -390,6 +363,11 @@ describe('when it reads', () => {
     }
     await $.session.start(START)
     await made.clock.settle()
+    // Within ten seconds of the first question the pane waits for its answer; after that it asks again.
+    await $.command.run(COMMAND)
+    await made.clock.advance(9_000)
+    expect(asks(made)).toBe(1)
+    await made.clock.advance(6_000)
     await $.command.run(COMMAND)
     await made.clock.settle()
     await made.clock.advance(60_000)

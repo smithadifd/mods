@@ -62,6 +62,30 @@ export type Evidence = {
   runs: Known<WorkflowRun[]>
   /** The commit of the branch's last run, read only when the head has no run at all. */
   lastRunHead: string | null
+  /** GitHub's own short list of the head's checks, as one text: while it stays the same, so does what was read in full. */
+  summary: string
+  /** True while the jobs shown are that short list. They are then never drawn as green: a full reading comes first. */
+  isSummary: boolean
+}
+
+/** What was found for a branch: its pull request, or that it has none. */
+export type Found = { kind: 'pull'; evidence: Evidence } | { kind: 'no-pull'; branch: string } | { kind: 'no-remote' }
+
+/** What GitHub last said about a branch, and when. This is what sessions share; it holds nothing of the folder or the options. */
+export type Seen = {
+  found: Found
+  /** When the pull request itself was last asked about: the age that is drawn. */
+  at: number
+  /** When GitHub was last asked anything at all: what the next question is timed from. */
+  askedAt: number
+  /** When the checks or the head last changed. */
+  changedAt: number
+  /** When the head was seen to change; null when it never was. */
+  movedAt: number | null
+  /** Questions about the pull request since the workflow runs were last read. */
+  looks: number
+  /** Full readings in a row that came back with a part missing. */
+  failures: number
 }
 
 export type Reading =
@@ -70,6 +94,8 @@ export type Reading =
   | { kind: 'no-remote' }
   | { kind: 'no-pull'; branch: string }
   | { kind: 'refused'; why: string }
+  /** GitHub refused because of its request limit. `number` is the open pull request that was shown before, if any. */
+  | { kind: 'limited'; why: string; since: number; until: number; number: number | null }
   | { kind: 'pull'; evidence: Evidence }
 
 /** A reading and the moment it was finished. */
@@ -77,8 +103,8 @@ export type Stamped = { at: number; reading: Reading }
 
 export type View = {
   read: Stamped | null
-  /** The moved head the person hid the band for; a further move shows it again. */
-  hidden: string | null
+  /** What the person hid the band for: one moved head or one limit each. Another shows it again. */
+  hidden: string[]
 }
 
 /** The gate as it stood when a merge command was sent; `read` is null while it is being read. */
@@ -89,6 +115,8 @@ declare module 'claude-code' {
     gate: {
       view: Shaped<View>
       isReading: boolean
+      /** The minute last drawn, so that the ages on screen move on. */
+      minute: number
       merges: Shaped<MergeMark[]>
     }
   }

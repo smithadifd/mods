@@ -10,7 +10,9 @@ export const READS = {
   head: ['git', 'rev-parse', '--verify', 'HEAD^{commit}'],
   branch: ['git', 'branch', '--show-current'],
   distance: ['git', 'rev-list', '--left-right', '--count', '{theirs}...{ours}', '--'],
-  pull: ['gh', 'pr', 'view', '--json', PULL_FIELDS],
+  sent: ['git', 'for-each-ref', '--format=%(objectname)', 'refs/remotes/*/{branch}'],
+  remotes: ['git', 'config', '--get-regexp', '^remote[.].*[.](url|gh-resolved)$'],
+  pull: ['gh', 'pr', 'view', '--json', `${PULL_FIELDS},statusCheckRollup`],
   pullByNumber: ['gh', 'pr', 'view', '{number}', '--json', PULL_FIELDS],
   pullByBranch: ['gh', 'pr', 'view', '{branch}', '--json', PULL_FIELDS],
   pullByNumberIn: ['gh', 'pr', 'view', '{number}', '--repo', '{host}/{owner}/{repo}', '--json', PULL_FIELDS],
@@ -19,6 +21,7 @@ export const READS = {
   statuses: [...API, 'repos/{owner}/{repo}/commits/{sha}/status?per_page=100&page={page}'],
   runs: [...API, 'repos/{owner}/{repo}/actions/runs?head_sha={sha}&per_page=100&page={page}'],
   lastRun: [...API, 'repos/{owner}/{repo}/actions/runs?branch={branch}&per_page=1'],
+  limits: [...API, 'rate_limit'],
 } as const satisfies Record<string, readonly string[]>
 
 export type ReadName = keyof typeof READS

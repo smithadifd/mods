@@ -1,6 +1,6 @@
 import type { Check, Evidence, Known, Pull, Review, Stamped } from '../types'
 import { known, unknown } from './github'
-import { loginKey } from './options'
+import { DEFAULT_RUNNING_MS, DEFAULT_SLOW_MS, loginKey } from './options'
 import type { Options } from './options'
 
 /** Only `green` counts as green. `other` is a job that ended without passing or failing: skipped, cancelled, neutral, stale. */
@@ -55,6 +55,8 @@ export type Jobs = {
   skipped: number
   /** Earlier runs of a workflow that ran again on the same head; their jobs are not listed. */
   earlierRuns: number
+  /** True while these come from GitHub's short list, which is never enough for a tick. */
+  isSummary: boolean
 }
 
 const ORDER: Readonly<Record<Tone, number>> = { red: 0, unknown: 1, waiting: 2, other: 3, green: 4 }
@@ -125,6 +127,7 @@ export function jobsOf(evidence: Evidence, options: Options): Known<Jobs> {
     green: gates.filter(row => row.tone === 'green').length,
     skipped: gates.filter(row => row.word === 'skipped').length,
     earlierRuns: left.length,
+    isSummary: evidence.isSummary,
   })
 }
 
@@ -216,6 +219,7 @@ export function judge(evidence: Evidence, options: Options): Judged {
 
   if (!jobs.known) unread(`jobs not known: ${jobs.why}`)
   else if (jobs.value.green !== jobs.value.total || jobs.value.total === 0) bad(notGreen(jobs.value))
+  else if (jobs.value.isSummary) unread('some checks are still running; every job is read in full once they end')
 
   if (!reviews.known) unread(`reviews not known: ${reviews.why}`)
   else {
@@ -259,9 +263,25 @@ export function mergeLine(pull: Pull): string {
   return `gh pr merge ${number} --repo ${place} --match-head-commit ${pull.head}`
 }
 
-/** How long a reading may be drawn as current: three missed refreshes, ten minutes at least. */
+/** How long a reading may be drawn as current: three slow intervals, at their default when the timer is off. */
 export function staleAfter(options: Options): number {
-  return Math.max(10 * 60_000, 3 * options.refreshMs)
+  return 3 * (options.slowMs === 0 ? DEFAULT_SLOW_MS : options.slowMs)
+}
+
+/** From this age on, the segment says how old it is. */
+export function agedAfter(options: Options): number {
+  return options.runningMs === 0 ? DEFAULT_RUNNING_MS : options.runningMs
+}
+
+export function ago(ms: number): string {
+  if (!Number.isFinite(ms)) return ''
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 5) return 'just now'
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.floor(minutes / 60)
+  return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`
 }
 
 const MARKS: Readonly<Record<Tone, string>> = { green: '✓', red: '✗', waiting: '…', other: '○', unknown: '?' }
@@ -274,7 +294,8 @@ export function markOf(tone: Tone): string {
 export function markOfJobs(jobs: Jobs): string {
   const tones = jobs.rows.filter(row => row.isGate).map(row => row.tone)
   for (const tone of ['red', 'unknown', 'waiting', 'other'] as const) if (tones.includes(tone)) return markOf(tone)
-  return tones.length > 0 ? markOf('green') : markOf('unknown')
+  if (tones.length === 0) return markOf('unknown')
+  return markOf(jobs.isSummary ? 'waiting' : 'green')
 }
 
 export function jobsPhrase(jobs: Known<Jobs>): string {
@@ -297,6 +318,7 @@ export function reviewsPhrase(reviews: Known<ReviewRow[]>): string {
  */
 export function segmentOf(read: Stamped | null, options: Options, now: number): string | null {
   if (read === null) return null
+  if (read.reading.kind === 'limited') return "gate ? not known: GitHub's request limit"
   if (read.reading.kind === 'refused') return 'gate ? not known'
   if (read.reading.kind !== 'pull' || read.reading.evidence.pull.state !== 'open') return null
   if (now - read.at > staleAfter(options)) return 'gate ? last read too long ago'
@@ -309,5 +331,6 @@ export function segmentOf(read: Stamped | null, options: Options, now: number): 
     if (ahead === null) parts.push('another commit here')
     else if (ahead > 0) parts.push(`${ahead} unpushed`)
   }
+  if (now - read.at > agedAfter(options)) parts.push(`read ${ago(now - read.at)}`)
   return `gate ${parts.filter(part => part !== '').join(', ')}`
 }

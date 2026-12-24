@@ -101,6 +101,55 @@ export function parsePull(data: unknown): Known<Pull> {
   })
 }
 
+/** GitHub's short list of the head's checks. `text` is the whole list in one spelling, to tell a change by. */
+export type Summary = { rows: (Check & { run: number | null })[]; text: string; isRunning: boolean }
+
+function summaryRow(value: unknown): Summary['rows'][number] | null {
+  if (!isObject(value)) return null
+  const startedAt = clean(value.startedAt)
+  if (value.__typename === 'StatusContext') {
+    const name = clean(value.context)
+    if (name === '' || typeof value.state !== 'string') return null
+    const state = value.state.toLowerCase()
+    const isPending = state === 'pending' || state === 'expected'
+    return { name, app: 'status', suite: null, status: isPending ? 'pending' : 'completed', conclusion: isPending ? null : clean(state), startedAt, completedAt: '', run: null }
+  }
+  const name = clean(value.name)
+  if (value.__typename !== 'CheckRun' || name === '' || typeof value.status !== 'string') return null
+  const run = typeof value.detailsUrl === 'string' ? /\/actions\/runs\/([0-9]{1,15})(?:\/|$)/.exec(value.detailsUrl) : null
+  return {
+    name,
+    app: clean(value.workflowName),
+    suite: null,
+    status: clean(value.status.toLowerCase()),
+    conclusion: typeof value.conclusion === 'string' && value.conclusion !== '' ? clean(value.conclusion.toLowerCase()) : null,
+    startedAt,
+    completedAt: clean(value.completedAt),
+    run: run === null ? null : Number(run[1]),
+  }
+}
+
+/** The `statusCheckRollup` of `gh pr view --json`: null when nothing has run on the head. */
+export function parseSummary(value: unknown): Known<Summary> {
+  if (value !== null && !Array.isArray(value)) return unknown('the pull request came back without its list of checks')
+  const rows: Summary['rows'] = []
+  for (const one of value ?? []) {
+    const row = summaryRow(one)
+    if (row === null) return unknown("one of the pull request's checks could not be read")
+    rows.push(row)
+  }
+  const lines = rows.map(row => JSON.stringify([row.name, row.app, row.run, row.status, row.conclusion, row.startedAt])).sort()
+  return known({ rows, text: lines.join('\n'), isRunning: rows.some(row => row.status !== 'completed') })
+}
+
+/** The one combined answer: the pull request and the short list of its head's checks. */
+export function parseLook(data: unknown): Known<{ pull: Pull; summary: Summary }> {
+  const pull = parsePull(data)
+  if (!pull.known) return pull
+  const summary = parseSummary(isObject(data) ? data.statusCheckRollup : undefined)
+  return summary.known ? known({ pull: pull.value, summary: summary.value }) : summary
+}
+
 /** One page of a list GitHub counts: its rows, and how many there are in all. */
 export type Page<T> = { rows: T[]; total: number }
 

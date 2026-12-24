@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { Check, Review, WorkflowRun } from '../types'
-import { known, parseChecks, parsePull, parseRuns, parseStatuses, unknown } from '../hooks/github'
+import { known, parseChecks, parseLook, parsePull, parseRuns, parseStatuses, unknown } from '../hooks/github'
 import { jobsOf, jobsPhrase, judge, mergeLine, movedOf, reviewsOf, segmentOf, toneOf } from '../hooks/judge'
 import { optionsFrom } from '../hooks/options'
-import { HEAD, MINE, NOW, NO_OPTIONS, OLD, checkJson, checksJson, evidence, pullJson, runJson, runsJson } from './world'
+import { HEAD, MINE, NOW, NO_OPTIONS, OLD, checkJson, checksJson, evidence, pullJson, rollJson, runJson, runsJson } from './world'
 
 function check(name: string, conclusion: string | null, over: Partial<Check> = {}): Check {
   return { name, app: 'github-actions', suite: 50, status: conclusion === null ? 'in_progress' : 'completed', conclusion, startedAt: '', completedAt: '', ...over }
@@ -219,13 +219,22 @@ describe('ready', () => {
 
   test('a reading that is too old is not drawn as current', () => {
     const read = { at: NOW, reading: { kind: 'pull' as const, evidence: evidence() } }
-    expect(segmentOf(read, NO_OPTIONS, NOW + 10 * 60_000)).toBe('gate ✓ 1/1 green, 1 review')
-    expect(segmentOf(read, NO_OPTIONS, NOW + 10 * 60_000 + 1)).toBe('gate ? last read too long ago')
+    // Its age is said once it is older than the interval for running checks, and three slow intervals end it.
+    expect(segmentOf(read, NO_OPTIONS, NOW + 120_000)).toBe('gate ✓ 1/1 green, 1 review')
+    expect(segmentOf(read, NO_OPTIONS, NOW + 180_000)).toBe('gate ✓ 1/1 green, 1 review, read 3m ago')
+    expect(segmentOf(read, NO_OPTIONS, NOW + 45 * 60_000)).toBe('gate ✓ 1/1 green, 1 review, read 45m ago')
+    expect(segmentOf(read, NO_OPTIONS, NOW + 45 * 60_000 + 1)).toBe('gate ? last read too long ago')
+    const quicker = optionsFrom({ refreshSeconds: 300, runningSeconds: 60 })
+    expect(segmentOf(read, quicker, NOW + 61_000)).toBe('gate ✓ 1/1 green, 1 review, read 1m ago')
+    expect(segmentOf(read, quicker, NOW + 15 * 60_000 + 1)).toBe('gate ? last read too long ago')
+    expect(segmentOf(read, optionsFrom({ refreshSeconds: 0, runningSeconds: 0 }), NOW + 45 * 60_000 + 1)).toBe('gate ? last read too long ago')
   })
 
-  test('the refresh option is held to 15 seconds at least, and 0 turns the timer off', () => {
-    const ms = (refreshSeconds: unknown): number => optionsFrom({ refreshSeconds }).refreshMs
-    expect([ms(undefined), ms(60), ms(1), ms(0), ms(-5), ms('x')]).toEqual([120_000, 60_000, 15_000, 0, 0, 120_000])
+  test('the intervals are held to their least, and 0 turns each off', () => {
+    const slow = (refreshSeconds: unknown): number => optionsFrom({ refreshSeconds }).slowMs
+    expect([slow(undefined), slow(1800), slow(1), slow(0), slow(-5), slow('x')]).toEqual([900_000, 1_800_000, 300_000, 0, 0, 900_000])
+    const running = (runningSeconds: unknown): number => optionsFrom({ runningSeconds }).runningMs
+    expect([running(undefined), running(300), running(1), running(0), running(-5), running('x')]).toEqual([120_000, 300_000, 60_000, 0, 0, 120_000])
   })
 })
 
@@ -259,6 +268,25 @@ describe('what comes back from GitHub', () => {
     }
     const odd = parsePull(pullJson({ reviews: undefined }))
     expect(odd.known && odd.value.reviews.known).toBe(false)
+  })
+
+  test('the short list of checks says whether one is running, and one odd entry makes the whole answer unknown', () => {
+    const look = (statusCheckRollup: unknown): ReturnType<typeof parseLook> => parseLook(pullJson({ statusCheckRollup }))
+    const isRunning = (list: unknown): boolean | null => {
+      const answer = look(list)
+      return answer.known ? answer.value.summary.isRunning : null
+    }
+    const status = { __typename: 'StatusContext', context: 'ci/build', state: 'SUCCESS', targetUrl: '', startedAt: '2026-01-10T11:30:00Z' }
+    expect(isRunning(null)).toBe(false)
+    expect(isRunning([])).toBe(false)
+    expect(isRunning([rollJson('build', 'SUCCESS'), status])).toBe(false)
+    expect(isRunning([rollJson('build', 'SUCCESS'), rollJson('test', '')])).toBe(true)
+    expect(isRunning([status, { ...status, context: 'ci/test', state: 'PENDING' }])).toBe(true)
+    for (const odd of [undefined, 'SUCCESS', {}, [null], [rollJson('build', 'SUCCESS'), { __typename: 'Other', name: 'x' }], [rollJson('', 'SUCCESS')], [rollJson('build', 'SUCCESS', { status: undefined })], [{ ...status, state: 7 }]]) {
+      expect(isRunning(odd), JSON.stringify(odd) ?? 'none').toBe(null)
+    }
+    const row = look([rollJson('build', 'SUCCESS')])
+    expect(row.known && row.value.summary.rows[0]).toMatchObject({ name: 'build', run: 900, status: 'completed', conclusion: 'success' })
   })
 
   test("a name is drawn on one line, without another's control characters", () => {

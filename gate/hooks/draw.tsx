@@ -1,7 +1,7 @@
 import type { Elements, RenderElement } from 'claude-code'
 
 import type { Evidence, MergeMark, Stamped } from '../types'
-import { count, judge, jobsPhrase, markOf, mergeLine, reviewsPhrase, short, staleAfter } from './judge'
+import { ago, count, judge, jobsPhrase, markOf, mergeLine, reviewsPhrase, short, staleAfter } from './judge'
 import type { JobRow, Jobs, Judged, Moved, Reason, ReviewRow, Standing, Tone } from './judge'
 import type { Options } from './options'
 
@@ -38,15 +38,9 @@ const REVIEW_WORD: Readonly<Record<ReviewRow['state'], { mark: string; word: str
   unknown: { mark: '?', word: 'not known', color: 'warning' },
 }
 
-export function ago(ms: number): string {
-  if (!Number.isFinite(ms)) return ''
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 5) return 'just now'
-  if (seconds < 60) return `${seconds}s ago`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.floor(minutes / 60)
-  return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`
+/** How long until then, rounded up to a minute. */
+function within(ms: number): string {
+  return `in ${count(Math.max(1, Math.ceil(ms / 60_000)), 'minute')}`
 }
 
 function lasted(ms: number | null): string {
@@ -217,7 +211,7 @@ function mergeSection(ui: Ui, evidence: Evidence, judged: Judged, act: Act): Ren
 
 function topRow(ui: Ui, read: Stamped | null, act: Act, frame: Frame): RenderElement {
   const { Box, Button, Text } = ui
-  const age = read === null ? '' : `read ${ago(frame.now - read.at)}`
+  const age = read === null ? '' : `${read.reading.kind === 'limited' ? 'refused' : 'read'} ${ago(frame.now - read.at)}`
   return (
     <Box key="top" gap={1} marginTop={1}>
       <Button key="refresh" label="Refresh" hotkey="r" onPress={() => act.refresh()} />
@@ -254,6 +248,8 @@ export function pane(ui: Ui, read: Stamped | null, act: Act, frame: Frame): Rend
       return say('No pull request', reading.branch === '' ? 'GitHub has no pull request of that name.' : `GitHub has no pull request for the branch ${cut(reading.branch, Math.max(20, frame.width - 45))}.`)
     case 'refused':
       return say('? Not known', `The pull request could not be read: ${reading.why}`)
+    case 'limited':
+      return say('? Not known', `${reading.why}. It is asked again ${within(reading.until - frame.now)}, and Refresh waits for that too.`)
     case 'pull':
       break
   }
@@ -305,14 +301,22 @@ export function pane(ui: Ui, read: Stamped | null, act: Act, frame: Frame): Rend
   )
 }
 
-/** The band: one row, only while the head has moved past the last review. */
-export function band(ui: Ui, number: number, moved: Moved, onHide: () => Promise<void>): RenderElement {
+export function movedWords(number: number, moved: Moved): string {
+  return `#${number} moved after ${moved.by}'s review: ${short(moved.from)} is now ${short(moved.to)}`
+}
+
+export function limitedWords(number: number, waitMs: number): string {
+  return `#${number}'s gate is not known: GitHub's request limit, asked again ${within(waitMs)}`
+}
+
+/** The band: one row, only while the head has moved past the last review or GitHub's limit hides a gate that was shown. */
+export function band(ui: Ui, mark: '!' | '?', words: string, onHide: () => Promise<void>): RenderElement {
   const { Box, Button, Text } = ui
   return (
     <Box gap={1}>
       <Text wrap="truncate-end">
-        <Text color="warning">! </Text>
-        {`#${number} moved after ${moved.by}'s review: ${short(moved.from)} is now ${short(moved.to)}`}
+        <Text color="warning">{`${mark} `}</Text>
+        {words}
       </Text>
       <Button key="hide" label="Hide" role="dismiss" onPress={onHide} />
     </Box>
@@ -339,7 +343,7 @@ export function mergeRow(ui: Ui, mark: MergeMark | { why: string }, frame: Frame
     return frame.now - mark.askedAt > MARK_WAIT_MS ? notKnown('it was not read in time') : <Text dimColor>{'  gate: reading…'}</Text>
   }
   const { reading } = mark.read
-  if (reading.kind === 'refused') return notKnown(reading.why)
+  if (reading.kind === 'refused' || reading.kind === 'limited') return notKnown(reading.why)
   if (reading.kind !== 'pull') return notKnown('there is no pull request to read here')
   const { evidence } = reading
   const { pull } = evidence

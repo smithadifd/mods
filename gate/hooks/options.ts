@@ -7,12 +7,16 @@ export type Options = {
   families: Family[]
   /** Entries of the options that could not be read. While there is one, nothing is called ready. */
   problems: string[]
-  /** How often to read, in milliseconds; 0 is never by the clock. */
-  refreshMs: number
+  /** While nothing is running: how often GitHub is asked one question, in milliseconds. 0 is never by the clock. */
+  slowMs: number
+  /** While checks are running: the same. 0 leaves it to the slow interval. */
+  runningMs: number
 }
 
-const LEAST_SECONDS = 15
-const DEFAULT_SECONDS = 120
+export const DEFAULT_SLOW_MS = 900_000
+export const DEFAULT_RUNNING_MS = 120_000
+const LEAST_SLOW_MS = 300_000
+const LEAST_RUNNING_MS = 60_000
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
@@ -31,6 +35,13 @@ export function loginKey(login: string): string {
   return login.trim().replace(/^@/, '').replace(/\[bot\]$/i, '').toLowerCase()
 }
 
+/** An interval option in seconds, as milliseconds: held to its least, and 0 for off. */
+function interval(value: unknown, least: number, otherwise: number): number {
+  const ms = value === undefined ? otherwise : Number(value) * 1000
+  if (!Number.isFinite(ms)) return otherwise
+  return ms <= 0 ? 0 : Math.max(least, ms)
+}
+
 export function optionsFrom(options: Record<string, unknown>): Options {
   const families: Family[] = []
   const problems: string[] = []
@@ -42,12 +53,11 @@ export function optionsFrom(options: Record<string, unknown>): Options {
     if (isRead) families.push({ label, members })
     else problems.push(`the Review families option has an entry that cannot be read: ${entry.slice(0, 60)}`)
   }
-  const asked = options.refreshSeconds === undefined ? DEFAULT_SECONDS : Number(options.refreshSeconds)
-  const seconds = Number.isFinite(asked) ? asked : DEFAULT_SECONDS
   return {
     jobs: entries(options.jobs),
     families,
     problems,
-    refreshMs: seconds <= 0 ? 0 : Math.max(LEAST_SECONDS, seconds) * 1000,
+    slowMs: interval(options.refreshSeconds, LEAST_SLOW_MS, DEFAULT_SLOW_MS),
+    runningMs: interval(options.runningSeconds, LEAST_RUNNING_MS, DEFAULT_RUNNING_MS),
   }
 }

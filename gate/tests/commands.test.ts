@@ -13,7 +13,9 @@ const LIST: Record<ReadName, string[]> = {
   head: ['git', 'rev-parse', '--verify', 'HEAD^{commit}'],
   branch: ['git', 'branch', '--show-current'],
   distance: ['git', 'rev-list', '--left-right', '--count', `${OLD}...${HEAD}`, '--'],
-  pull: ['gh', 'pr', 'view', '--json', FIELDS],
+  sent: ['git', 'for-each-ref', '--format=%(objectname)', 'refs/remotes/*/feature/retry'],
+  remotes: ['git', 'config', '--get-regexp', '^remote[.].*[.](url|gh-resolved)$'],
+  pull: ['gh', 'pr', 'view', '--json', `${FIELDS},statusCheckRollup`],
   pullByNumber: ['gh', 'pr', 'view', '7', '--json', FIELDS],
   pullByBranch: ['gh', 'pr', 'view', 'feature/retry', '--json', FIELDS],
   pullByNumberIn: ['gh', 'pr', 'view', '7', '--repo', 'github.com/octo/demo', '--json', FIELDS],
@@ -22,6 +24,7 @@ const LIST: Record<ReadName, string[]> = {
   statuses: [...GET, `repos/octo/demo/commits/${HEAD}/status?per_page=100&page=1`],
   runs: [...GET, `repos/octo/demo/actions/runs?head_sha=${HEAD}&per_page=100&page=1`],
   lastRun: [...GET, 'repos/octo/demo/actions/runs?branch=feature%2Fretry&per_page=1'],
+  limits: [...GET, 'rate_limit'],
 }
 
 const NAMES = Object.keys(READS) as ReadName[]
@@ -36,7 +39,7 @@ describe('a write cannot be built', () => {
     for (const name of NAMES) {
       const argv = argvFor(name, GOOD)
       const verb = argv.slice(0, 3).join(' ')
-      expect(['git rev-parse --verify', 'git branch --show-current', 'git rev-list --left-right', 'gh pr view', 'gh api --method'], name).toContain(verb)
+      expect(['git rev-parse --verify', 'git branch --show-current', 'git rev-list --left-right', 'git for-each-ref --format=%(objectname)', 'git config --get-regexp', 'gh pr view', 'gh api --method'], name).toContain(verb)
       // `gh api` turns into a write with another method, a field or a body.
       if (argv[1] === 'api') expect(argv.slice(2, 4), name).toEqual(['--method', 'GET'])
       for (const flag of ['-X', '-f', '-F', '--field', '--raw-field', '--input', '--web', '-w', '-d', '-D', '-m', '-M']) expect(argv, name).not.toContain(flag)

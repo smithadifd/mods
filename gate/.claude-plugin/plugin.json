@@ -21,8 +21,14 @@
     },
     "refreshSeconds": {
       "type": "number",
-      "title": "Refresh every (seconds)",
-      "description": "How often the pull request is read again; 15 at least. 0 turns the timer off: it is then read at the start, after each turn, on /gate and on Refresh.",
+      "title": "Ask GitHub every (seconds)",
+      "description": "While nothing is running: how often GitHub is asked one question about the branch; 300 at least. 0 turns the timer off: GitHub is then asked only at the start, after the branch was sent or a gh command ran, on /gate and on Refresh.",
+      "default": 900
+    },
+    "runningSeconds": {
+      "type": "number",
+      "title": "While checks run, every (seconds)",
+      "description": "While checks on the head are running: how often GitHub is asked one question; 60 at least. 0 asks no more often then than at other times.",
       "default": 120
     }
   }

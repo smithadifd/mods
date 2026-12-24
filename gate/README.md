@@ -21,12 +21,13 @@ To run it from a clone, start a session with `claude --plugin-dir ./gate`. It ne
 ```
 gate ✓ 6/6 green, 2 reviews
 gate ○ 4/6 green, 2 skipped, review outdated
+gate ✓ 6/6 green, 2 reviews, read 14m ago
 gate ? jobs not known
 ```
 
-The mark is the worst of the jobs: `✗` one failed, `?` one is not known, `…` one is still going, `○` one ended without passing (skipped, cancelled, neutral or stale), `✓` every one passed. The segment adds `draft`, and `2 unpushed` when your folder has commits the pull request lacks. With no repository, branch, remote or pull request it draws nothing.
+The mark is the worst of the jobs: `✗` one failed, `?` one is not known, `…` one is still going, `○` one ended without passing (skipped, cancelled, neutral or stale), `✓` every one passed. The segment adds `draft`, `2 unpushed` when your folder has commits the pull request lacks, and the age of the reading once it is older than two minutes (`runningSeconds`). With no repository, branch, remote or pull request it draws nothing.
 
-**A band above the prompt**, only when the head has moved since the last review, with a Hide button. It goes away when the new head is reviewed, and comes back if the head moves again. The author's own replies do not count as a review, unless the author is the only reviewer.
+**A band above the prompt**, with a Hide button, only when the head has moved since the last review, or when GitHub's request limit hides a gate that was shown before. It goes away when the new head is reviewed or GitHub answers again, and comes back if the head moves again. The author's own replies do not count as a review, unless the author is the only reviewer.
 
 **A pane**, on `/gate`:
 
@@ -59,20 +60,54 @@ When a workflow ran more than once on the same head for the same event, the newe
 | --- | --- | --- |
 | `jobs` | empty | The names of the jobs that must be green, separated by semicolons: `build; test (22)`. The names are the ones the pane shows. Empty counts every job on the head. A named job that has not run is not green; the others are still listed. |
 | `reviewFamilies` | empty | Labels for groups of reviewers by login: `people=alice+bob; bots=review-bot`. Each group must approve the head. Empty asks for one approval from anyone. |
-| `refreshSeconds` | `120` | How often to read again, 15 at least. `0` turns the timer off. |
+| `refreshSeconds` | `900` | While nothing runs: how often to ask GitHub one question, 300 at least. `0` turns the timer off; what you do and what is sent is then still followed. |
+| `runningSeconds` | `120` | While checks run: how often to ask GitHub one question, 60 at least. `0` asks no more often than at other times. |
 
-The pull request is also read when the session starts, after a turn ends, on `/gate` and on Refresh. A reading older than three refreshes (ten minutes at least) is no longer drawn as current.
+## When it asks GitHub
 
-One reading takes about four requests to GitHub, so at the default interval a session makes about 120 an hour, plus those after its turns. GitHub allows 5,000 an hour for most accounts. With many sessions open at once, raise the interval.
+A **question** is one `gh` command. A **full reading** is four: the pull request, its check runs, its commit statuses and its workflow runs. When nothing has run yet there is a fifth, for the branch's last run.
+
+| When | What it asks |
+| --- | --- |
+| The session starts | a full reading, unless another session has one to share |
+| The branch was sent or fetched, from this session or any other | one question within half a minute, and a full reading once GitHub shows the new commit |
+| A `gh` command ran in the session | one question at the end of the turn, or half a minute later; one every two minutes at most |
+| `/gate` and Refresh | a full reading; a second press within ten seconds asks nothing |
+| Checks are running | one question every two minutes, and a full reading once they have ended. A check that hangs is asked about less and less, down to once in 15 minutes |
+| Nothing is going on | one question every 15 minutes, and a full reading only if the answer has changed. Every fourth question is about the workflow runs, since one that waits for approval is not in the other answer |
+| `gh pr merge` is sent | a full reading at that moment, whatever is on screen |
+
+The end of a turn is no reason to ask by itself. That the branch was sent is seen with `git` on your folder, every half a minute and at the end of a turn, which asks GitHub nothing. From that moment the older reading is drawn as not known. GitHub can name the old commit for a moment after that, so its answer is believed only once it names the new one, or after ten minutes.
+
+A pull request opened, reviewed or changed on the web is found by the next question, so within 15 minutes, or at once with Refresh.
+
+With the default options, in the first hour of a session:
+
+| | Questions to GitHub |
+| --- | --- |
+| nothing going on | 8, and 4 in each hour after it |
+| a turn every minute, and nothing changed | 8 |
+| checks that run for ten minutes | 15 |
+| three sessions on one repository and branch | 8 for the three together |
+
+GitHub allows most accounts 5,000 requests an hour, shared by everything that uses the account.
+
+**An old reading is not drawn as current**: after three slow intervals, 45 minutes by default and also with the timer off, the segment and the pane say so instead.
+
+**Sessions on this machine share a reading.** The one that reads puts the result in the mod's own store, under the repository and the branch, with the head and the time; the others draw it with its age and ask nothing. Two that want to read at once make one reading. One that is killed while it reads holds the others up for two minutes at most. A stored reading that does not parse, is for another repository, branch or head, or is too old is dropped, and a session that cannot use the store reads alone. What is stored holds the pull request's title, jobs and reviews, and nothing of your folder or options. It is removed after a day.
+
+**When GitHub's request limit is used up**, the gate is not known, in every place it is drawn and in every session, and nothing older is shown in its place. The mod then asks nothing, not for Refresh or a merge command either, until the time GitHub names. Without such a time it waits 2 minutes, then 4, then 8, up to an hour. After that it makes a full reading.
 
 ## What it runs
 
 The commands are a list in `hooks/commands.ts`, each written out in full:
 
-- `git rev-parse`, `git branch --show-current` and `git rev-list --count`, on your folder;
-- `gh pr view --json`, for the pull request and its reviews;
-- `gh api --method GET`, for the check runs, commit statuses and workflow runs of the head.
+- `git rev-parse`, `git branch --show-current`, `git rev-list --count`, `git for-each-ref` and `git config --get-regexp`, on your folder;
+- `gh pr view --json`, for the pull request, its reviews and the short list of its checks;
+- `gh api --method GET`, for the check runs, commit statuses and workflow runs of the head, and after a refusal for the time the request limit starts again.
 
 Only a branch, a number, a commit, a repository, a host or a page number varies, and each is checked before it is used. A test compares the whole list with a second copy and tries to build something else.
+
+The git configuration is read for the addresses of your remotes only. An address can hold a password, so it is never drawn or stored.
 
 A session with nobody at the prompt (`claude -p`) reads nothing.
