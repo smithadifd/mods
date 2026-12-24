@@ -4,6 +4,8 @@
  * command that writes cannot be built: tests/commands.test.ts pins the list and tries.
  */
 const PULL_FIELDS = 'author,baseRefName,headRefName,headRefOid,isDraft,mergeStateStatus,number,reviews,state,title,url'
+/** For a pull request asked for by name, where a branch of the same name can be a fork's. */
+const NAMED_FIELDS = `${PULL_FIELDS},isCrossRepository`
 const API = ['gh', 'api', '--method', 'GET', '--hostname', '{host}'] as const
 
 export const READS = {
@@ -13,10 +15,10 @@ export const READS = {
   sent: ['git', 'for-each-ref', '--format=%(objectname)', 'refs/remotes/*/{branch}'],
   remotes: ['git', 'config', '--get-regexp', '^remote[.].*[.](url|gh-resolved)$'],
   pull: ['gh', 'pr', 'view', '--json', `${PULL_FIELDS},statusCheckRollup`],
-  pullByNumber: ['gh', 'pr', 'view', '{number}', '--json', PULL_FIELDS],
-  pullByBranch: ['gh', 'pr', 'view', '{branch}', '--json', PULL_FIELDS],
-  pullByNumberIn: ['gh', 'pr', 'view', '{number}', '--repo', '{host}/{owner}/{repo}', '--json', PULL_FIELDS],
-  pullByBranchIn: ['gh', 'pr', 'view', '{branch}', '--repo', '{host}/{owner}/{repo}', '--json', PULL_FIELDS],
+  pullByNumber: ['gh', 'pr', 'view', '{number}', '--json', NAMED_FIELDS],
+  pullByBranch: ['gh', 'pr', 'view', '{branch}', '--json', NAMED_FIELDS],
+  pullByNumberIn: ['gh', 'pr', 'view', '{number}', '--repo', '{host}/{owner}/{repo}', '--json', NAMED_FIELDS],
+  pullByBranchIn: ['gh', 'pr', 'view', '{branch}', '--repo', '{host}/{owner}/{repo}', '--json', NAMED_FIELDS],
   checks: [...API, 'repos/{owner}/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100&page={page}'],
   statuses: [...API, 'repos/{owner}/{repo}/commits/{sha}/status?per_page=100&page={page}'],
   runs: [...API, 'repos/{owner}/{repo}/actions/runs?head_sha={sha}&per_page=100&page={page}'],

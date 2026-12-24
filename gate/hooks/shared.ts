@@ -112,8 +112,9 @@ export function headOf(seen: Seen | null): string | null {
   return seen !== null && seen.found.kind === 'pull' ? seen.found.evidence.pull.head : null
 }
 
-function isSame(ref: RepoName, spot: Spot): boolean {
-  return ref.host.toLowerCase() === spot.host && ref.owner.toLowerCase() === spot.owner && ref.repo.toLowerCase() === spot.repo
+/** Whether a pull request's address is in that repository, whose name is in lower case. */
+export function isSame(ref: RepoName, place: RepoName): boolean {
+  return ref.host.toLowerCase() === place.host && ref.owner.toLowerCase() === place.owner && ref.repo.toLowerCase() === place.repo
 }
 
 /** A reading as it is stored: whose it is, for which head, and the reading. Null for one that belongs elsewhere. */

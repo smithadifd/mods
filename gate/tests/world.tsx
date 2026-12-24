@@ -57,6 +57,7 @@ export function pullJson(over: Row = {}): Row {
     baseRefName: 'main',
     headRefName: 'feature/retry',
     headRefOid: HEAD,
+    isCrossRepository: false,
     isDraft: false,
     mergeStateStatus: 'CLEAN',
     number: 7,

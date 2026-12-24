@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 import { limitIn, parsePause, parseReset, pauseAfter } from '../hooks/limits'
 import { optionsFrom } from '../hooks/options'
@@ -591,6 +592,166 @@ describe("GitHub's request limit", () => {
     const footer = await $.ui.mount({ ...FOOTER, surface: 'terminal' })
     expect(said(await footer.drawn())).toBe("focus & gate ? not known: GitHub's request limit")
     await footer.unmount()
+  })
+
+  describe('reached while a merge command is being read', () => {
+    /** The merge's own questions are answered; its check runs take ten seconds, and everybody else is refused after two. */
+    const hold = (made: ReturnType<typeof engine>): void => {
+      made.first = async argv => {
+        if (argv.at(-1)?.includes('/check-runs?') === true) await made.clock.sleep(10 * SECOND)
+        if (argv[2] !== 'view' || argv.includes('7')) return undefined
+        await made.clock.sleep(2 * SECOND)
+        return HOURLY
+      }
+    }
+    const rowOf = async ($: Parameters<TestBody>[0], surface: (typeof SURFACES)[number]): Promise<string> => {
+      const merge = await $.ui.mount({ ...row('call-1', 'gh pr merge 7'), surface })
+      const text = said(await merge.drawn())
+      await merge.unmount()
+      return text
+    }
+
+    for (const [name, isBroken] of [
+      ['by a reading of this session', false],
+      ['by a reading of this session, with a store that rejects', true],
+    ] as const) {
+      for (const isAfter of [true, false]) {
+        test(`${name} that was sent ${isAfter ? 'after' : 'before'} it: the merge's gate is not known`, async ($, on) => {
+          const made = engine(on, world())
+          made.isStoreBroken = isBroken
+          await $.session.start(START)
+          await made.clock.advance(MINUTE)
+          hold(made)
+          if (!isAfter) await $.command.run(COMMAND)
+          await made.clock.advance(SECOND)
+          await $.session.append(sent('call-1', 'gh pr merge 7'))
+          await made.clock.advance(SECOND)
+          if (isAfter) await $.command.run(COMMAND)
+          await made.clock.advance(5 * SECOND)
+          for (const surface of SURFACES) expect(await rowOf($, surface), surface).toContain('gate: reading…')
+          await made.clock.advance(20 * SECOND)
+          for (const surface of SURFACES) {
+            const text = await rowOf($, surface)
+            expect(text, surface).toContain("? gate not known: GitHub refused: this account's hourly request limit is used up")
+            expect(text, surface).not.toMatch(/green|ready/)
+          }
+          // The pause that began then holds for the next one as well, with or without the store.
+          const before = asks(made)
+          await $.session.append(sent('call-2', 'gh pr merge 7'))
+          await made.clock.settle()
+          expect(asks(made)).toBe(before)
+        })
+      }
+    }
+
+    test('and answered while GitHub is still being asked when its limit starts again: not known', async ($, on) => {
+      const made = engine(on, world())
+      await $.session.start(START)
+      await made.clock.advance(MINUTE)
+      hold(made)
+      const first = made.first
+      made.first = async argv => {
+        if (argv.at(-1) === 'rate_limit') await made.clock.sleep(20 * SECOND)
+        return first?.(argv)
+      }
+      await $.session.append(sent('call-1', 'gh pr merge 7'))
+      await made.clock.advance(SECOND)
+      await $.command.run(COMMAND)
+      // Refused after three seconds, answered after ten, and the time is named after 23.
+      await made.clock.advance(14 * SECOND)
+      expect(await rowOf($, 'terminal')).not.toMatch(/green|ready/)
+      await made.clock.advance(20 * SECOND)
+      expect(await rowOf($, 'terminal')).toContain('? gate not known: GitHub refused')
+    })
+
+    test('by another session: not known either', async ($, on) => {
+      const made = engine(on, world())
+      const other = another(made, NO_OPTIONS)
+      hold(made)
+      await $.session.append(sent('call-1', 'gh pr merge 7'))
+      await made.clock.advance(SECOND)
+      await Promise.all([other.watch.look(other.host, 'ask'), made.clock.advance(5 * SECOND)])
+      expect(other.read()?.reading.kind).toBe('limited')
+      await made.clock.advance(20 * SECOND)
+      for (const surface of SURFACES) {
+        const text = await rowOf($, surface)
+        expect(text, surface).toContain('? gate not known: GitHub refused')
+        expect(text, surface).not.toMatch(/green|ready/)
+      }
+    })
+
+    test('by another merge command on another host, with a store that rejects: not known', async ($, on) => {
+      const made = engine(on, world({ pull: json(pullJson({ url: 'https://git.example.com/octo/demo/pull/7' })) }))
+      made.isStoreBroken = true
+      made.first = async argv => {
+        if (argv.at(-1)?.includes('/check-runs?') === true) await made.clock.sleep(10 * SECOND)
+        if (!argv.includes('8')) return undefined
+        await made.clock.sleep(2 * SECOND)
+        return HOURLY
+      }
+      const command = 'gh pr merge 7 --repo git.example.com/octo/demo'
+      await $.session.append(sent('call-1', command))
+      await $.session.append(sent('call-2', 'gh pr merge 8 --repo git.example.com/octo/demo'))
+      await made.clock.advance(20 * SECOND)
+      const merge = await $.ui.mount({ ...row('call-1', command), surface: 'terminal' })
+      expect(said(await merge.drawn())).toContain('? gate not known: GitHub refused')
+      await merge.unmount()
+    })
+
+    test('a pause of this session holds for its own host only, and until it is over', async ($, on) => {
+      const made = engine(on, world({ pull: HOURLY }))
+      await $.session.start(START)
+      await made.clock.settle()
+      made.world = world({ pull: json(pullJson({ url: 'https://git.example.com/octo/demo/pull/7' })) })
+      for (const [id, command, words] of [
+        ['call-2', 'gh pr merge 7 --repo git.example.com/octo/demo', '✓ gate at this merge: ready to merge'],
+        ['call-3', 'gh pr merge 7 --repo octo/demo', '? gate not known: GitHub refused'],
+      ] as const) {
+        await $.session.append(sent(id, command))
+        await made.clock.settle()
+        const merge = await $.ui.mount({ ...row(id, command), surface: 'terminal' })
+        expect(said(await merge.drawn()), id).toContain(words)
+        await merge.unmount()
+      }
+      made.world = world()
+      await made.clock.advance(3 * MINUTE)
+      await $.session.append(sent('call-1', 'gh pr merge 7'))
+      await made.clock.settle()
+      expect(await rowOf($, 'terminal')).toContain('✓ gate at this merge: ready to merge')
+    })
+
+    test('a pause that was over before, or that is for another host, takes nothing from it', async ($, on) => {
+      const made = engine(on, world())
+      const pause = { host: 'github.com', since: NOW - 10 * MINUTE, until: NOW - MINUTE, count: 1, why: 'over' }
+      made.store.set('pause github.com', { value: pause, version: 9_000_000 })
+      made.store.set('pause git.example.com', { value: { ...pause, host: 'git.example.com', until: NOW + MINUTE }, version: 9_000_001 })
+      await $.session.append(sent('call-1', 'gh pr merge 7'))
+      await made.clock.settle()
+      expect(await rowOf($, 'terminal')).toContain('✓ gate at this merge: ready to merge')
+    })
+  })
+
+  test('an answer asked for just before a merge command was refused is not drawn after it, and the pause stands', async ($, on) => {
+    const made = engine(on, world())
+    await $.session.start(START)
+    await made.clock.advance(MINUTE)
+    // The merge is sent first and refused after three seconds; the reading sent in between is answered later still.
+    made.first = async argv => {
+      if (argv.at(-1)?.includes('/check-runs?') === true) await made.clock.sleep(10 * SECOND)
+      if (!argv.includes('7')) return undefined
+      await made.clock.sleep(3 * SECOND)
+      return HOURLY
+    }
+    await $.session.append(sent('call-1', 'gh pr merge 7'))
+    await made.clock.advance(SECOND)
+    await $.command.run(COMMAND)
+    await made.clock.advance(20 * SECOND)
+    for (const surface of SURFACES) {
+      const footer = await $.ui.mount({ ...FOOTER, surface })
+      expect(said(await footer.drawn()), surface).toBe("focus & gate ? not known: GitHub's request limit")
+      await footer.unmount()
+    }
+    expect([...made.store.keys()]).toContain('pause github.com')
   })
 
   test('the refusals gh prints are told apart from others', () => {

@@ -98,6 +98,8 @@ export function watchOf(options: Options): Watch {
   let pause: Pause | null = null
   /** Nothing GitHub said up to this moment is drawn again: it refused then. */
   let refusedAt = Number.NEGATIVE_INFINITY
+  /** The last refusal for each host, from the moment it came: the pause it leads to waits for GitHub to name a time. */
+  const refusals = new Map<string, Promise<Pause>>()
   let wanted: Wanted | null = null
   let askedAt = Number.NEGATIVE_INFINITY
   let ghAt: number | null = null
@@ -228,9 +230,24 @@ export function watchOf(options: Options): Watch {
     wanted = { since: now, gapMs: PRESS_GAP_MS, isFull: wanted?.isFull ?? false }
   }
 
-  /** Everybody waits: GitHub's limit is the account's, so the other sessions are told as well. */
-  async function stop(host: Host, limit: Limit, at: string, now: number): Promise<Pause> {
-    const before = (await loadPause(host.store, at, now)) ?? (pause?.host === at ? pause : null)
+  /** The last pause for that host, over or not, as the store or this session knows it. */
+  async function pauseOf(host: Host, at: string, now: number): Promise<Pause | null> {
+    return (await loadPause(host.store, at, now)) ?? (pause?.host === at ? pause : null)
+  }
+
+  /**
+   * Everybody waits: GitHub's limit is the account's, so the other sessions are told as well. The pause begins now, at
+   * the refusal, so that an answer still on its way was asked for before it.
+   */
+  function stop(host: Host, limit: Limit, at: string): Promise<Pause> {
+    const next = startPause(host, limit, at)
+    refusals.set(at, next)
+    return next
+  }
+
+  async function startPause(host: Host, limit: Limit, at: string): Promise<Pause> {
+    const now = await host.now()
+    const before = await pauseOf(host, at, now)
     const reset = limit.kind === 'hourly' && at !== '' ? await readReset(host.run, at, limit.from, now) : null
     const next = pauseAfter(before, at, limit.message, reset, now)
     if (at !== '') await savePause(host.store, at, next)
@@ -305,7 +322,7 @@ export function watchOf(options: Options): Watch {
       asked = await askGitHub(host.run, here.branch, before, isFull)
     } catch (error) {
       if (!(error instanceof Limit)) throw error
-      wait(await stop(host, error, here.place?.host ?? '', at))
+      wait(await stop(host, error, here.place?.host ?? ''))
       return draw(host, looks)
     }
     if (mine !== looks) return
@@ -398,18 +415,24 @@ export function watchOf(options: Options): Watch {
       const found = await readFolder(host.run)
       at = found.kind === 'folder' ? (found.folder.place?.host ?? '') : ''
     }
-    const stands = (await loadPause(host.store, at, now)) ?? (pause?.host === at ? pause : null)
-    if (stands !== null && now < stands.until) return { kind: 'limited', why: stands.why, since: stands.since, until: stands.until, number: null }
+    const limited = ({ why, since, until }: Pause): Reading => ({ kind: 'limited', why, since, until, number: null })
+    const stands = await pauseOf(host, at, now)
+    if (stands !== null && now < stands.until) return limited(stands)
     try {
-      return await readTarget(host.run, target)
+      const reading = await readTarget(host.run, target)
+      // None stood when this began, so one that ends after that moment began meanwhile: another reading was refused.
+      const own = await refusals.get(at)
+      if (own !== undefined && now < own.until) return limited(own)
+      const others = await pauseOf(host, at, await host.now())
+      return others !== null && now < others.until ? limited(others) : reading
     } catch (error) {
       if (!(error instanceof Limit)) throw error
-      const next = await stop(host, error, at, now)
+      const next = await stop(host, error, at)
       if (at === (folder?.place?.host ?? '')) {
         wait(next)
         await draw(host, looks)
       }
-      return { kind: 'limited', why: next.why, since: next.since, until: next.until, number: null }
+      return limited(next)
     }
   }
 

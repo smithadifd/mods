@@ -5,6 +5,8 @@ import type { ReadName, Slots } from '../hooks/commands'
 import { HEAD, OLD } from './world'
 
 const FIELDS = 'author,baseRefName,headRefName,headRefOid,isDraft,mergeStateStatus,number,reviews,state,title,url'
+/** Where a pull request is asked for by name, GitHub also says whether its branch is in a fork. */
+const NAMED = `${FIELDS},isCrossRepository`
 const GOOD: Slots = { host: 'github.com', owner: 'octo', repo: 'demo', branch: 'feature/retry', number: '7', sha: HEAD, theirs: OLD, ours: HEAD, page: '1' }
 const GET = ['gh', 'api', '--method', 'GET', '--hostname', 'github.com']
 
@@ -16,10 +18,10 @@ const LIST: Record<ReadName, string[]> = {
   sent: ['git', 'for-each-ref', '--format=%(objectname)', 'refs/remotes/*/feature/retry'],
   remotes: ['git', 'config', '--get-regexp', '^remote[.].*[.](url|gh-resolved)$'],
   pull: ['gh', 'pr', 'view', '--json', `${FIELDS},statusCheckRollup`],
-  pullByNumber: ['gh', 'pr', 'view', '7', '--json', FIELDS],
-  pullByBranch: ['gh', 'pr', 'view', 'feature/retry', '--json', FIELDS],
-  pullByNumberIn: ['gh', 'pr', 'view', '7', '--repo', 'github.com/octo/demo', '--json', FIELDS],
-  pullByBranchIn: ['gh', 'pr', 'view', 'feature/retry', '--repo', 'github.com/octo/demo', '--json', FIELDS],
+  pullByNumber: ['gh', 'pr', 'view', '7', '--json', NAMED],
+  pullByBranch: ['gh', 'pr', 'view', 'feature/retry', '--json', NAMED],
+  pullByNumberIn: ['gh', 'pr', 'view', '7', '--repo', 'github.com/octo/demo', '--json', NAMED],
+  pullByBranchIn: ['gh', 'pr', 'view', 'feature/retry', '--repo', 'github.com/octo/demo', '--json', NAMED],
   checks: [...GET, `repos/octo/demo/commits/${HEAD}/check-runs?filter=latest&per_page=100&page=1`],
   statuses: [...GET, `repos/octo/demo/commits/${HEAD}/status?per_page=100&page=1`],
   runs: [...GET, `repos/octo/demo/actions/runs?head_sha=${HEAD}&per_page=100&page=1`],

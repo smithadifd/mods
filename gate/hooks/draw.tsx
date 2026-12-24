@@ -1,7 +1,7 @@
 import type { Elements, RenderElement } from 'claude-code'
 
 import type { Evidence, MergeMark, Stamped } from '../types'
-import { ago, count, judge, jobsPhrase, markOf, mergeLine, reviewsPhrase, short, staleAfter } from './judge'
+import { MERGED, ago, count, judge, jobsPhrase, markOf, mergeLine, reviewsPhrase, short, staleAfter } from './judge'
 import type { JobRow, Jobs, Judged, Moved, Reason, ReviewRow, Standing, Tone } from './judge'
 import type { Options } from './options'
 
@@ -347,6 +347,8 @@ export function mergeRow(ui: Ui, mark: MergeMark | { why: string }, frame: Frame
   if (reading.kind !== 'pull') return notKnown('there is no pull request to read here')
   const { evidence } = reading
   const { pull } = evidence
+  // Whatever else is wrong with it: the reading runs beside the command, so this may be the merge that just went through.
+  if (pull.state === 'merged') return notKnown(MERGED)
   const judged = judge(evidence, frame.options)
   const pin = pinWords(mark.pin, pull.head)
   const standing = STANDING[pin.kind === 'bad' ? 'not-ready' : pin.kind === 'unknown' && judged.standing === 'ready' ? 'not-known' : judged.standing]

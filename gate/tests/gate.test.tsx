@@ -234,7 +234,7 @@ describe('the band', () => {
 
 describe('under a merge command', () => {
   test('the row keeps the gate as it stood when the command was sent', async ($, on) => {
-    const made = engine(on, world({ pull: json(pullJson({ mergeStateStatus: 'UNKNOWN', state: 'MERGED' })) }))
+    const made = engine(on, world())
     const command = `gh pr merge 7 --squash --match-head-commit ${HEAD}`
     await $.session.append(sent('call-1', command))
     await made.clock.settle()
@@ -250,6 +250,99 @@ describe('under a merge command', () => {
       await ui.unmount()
     }
     expect(made.seen.find(argv => argv[2] === 'view')).toEqual(['gh', 'pr', 'view', '7', '--json', READS.pullByNumber[5]])
+  })
+
+  test('a pull request that was merged already is not known: neither ready nor not ready', async ($, on) => {
+    const merged = { mergeStateStatus: 'UNKNOWN', state: 'MERGED' }
+    const worlds: [string, string, Partial<World>][] = [
+      ['all green and approved', 'gh pr merge 7', { pull: json(pullJson(merged)) }],
+      ['with no name', 'gh pr merge --squash', { pull: json(pullJson(merged)) }],
+      ['pinned to another head', `gh pr merge 7 --match-head-commit ${OLD}`, { pull: json(pullJson(merged)) }],
+      ['a job failed', 'gh pr merge 7', { pull: json(pullJson(merged)), checks: json(checksJson([checkJson('build', 'failure')])) }],
+      ['nobody approved', 'gh pr merge 7', { pull: json(pullJson({ ...merged, reviews: [] })) }],
+      ['the folder has moved on', 'gh pr merge 7', { pull: json(pullJson(merged)), head: out(`${MINE}\n`), distance: out('0\t2\n') }],
+    ]
+    const made = engine(on, world())
+    for (const [index, [name, command, answers]] of worlds.entries()) {
+      made.world = world(answers)
+      await $.session.append(sent(`merged-${index}`, command))
+      await made.clock.settle()
+      for (const surface of SURFACES) {
+        const ui = await $.ui.mount({ ...row(`merged-${index}`, command), surface })
+        const text = said(await ui.drawn())
+        expect(text, `${name}, ${surface}`).toContain('? gate not known: the pull request was already merged when it was read')
+        expect(text, `${name}, ${surface}`).not.toMatch(/\bready\b|green|✓|✗/)
+        await ui.unmount()
+      }
+    }
+  })
+
+  describe("and the folder's own commits", () => {
+    /** The folder has two commits that were not sent. */
+    const UNSENT: Partial<World> = { head: out(`${MINE}\n`), distance: out('0\t2\n') }
+    const own: [string, string, Partial<World>][] = [
+      ['with no name', 'gh pr merge --squash', {}],
+      ['by number', 'gh pr merge 7', {}],
+      ['by branch', 'gh pr merge feature/retry', {}],
+      ['by number and repository', 'gh pr merge 7 --repo octo/demo', {}],
+      ['by branch and repository', 'gh pr merge feature/retry -R github.com/octo/demo', {}],
+      ['by address', 'gh pr merge https://github.com/octo/demo/pull/7', {}],
+      ['by a name in capitals', 'gh pr merge 7 --repo Octo/Demo', { pull: json(pullJson({ url: 'https://github.com/Octo/Demo/pull/7' })) }],
+    ]
+    for (const [name, command, answers] of own) {
+      test(`its own pull request, ${name}: not ready while a commit was not sent`, async ($, on) => {
+        const made = engine(on, world({ ...UNSENT, ...answers }))
+        await $.session.append(sent('call-1', command))
+        await made.clock.settle()
+        for (const surface of SURFACES) {
+          const ui = await $.ui.mount({ ...row('call-1', command), surface })
+          expect(said(await ui.drawn()), surface).toMatch(/✗ gate at this merge: not ready[\s\S]*2 commits in this folder are not on the pull request/)
+          await ui.unmount()
+        }
+        // The comparison is git's alone: GitHub is asked the four questions of a full reading.
+        expect(asks(made)).toBe(4)
+
+        made.world = world({ ...UNSENT, ...answers, distance: failed('fatal: bad object', 128) })
+        await $.session.append(sent('call-2', command))
+        await made.clock.settle()
+        const ui = await $.ui.mount({ ...row('call-2', command), surface: 'terminal' })
+        expect(said(await ui.drawn())).toMatch(/\? gate at this merge: not known[\s\S]*git cannot compare the two/)
+        await ui.unmount()
+
+        // Once they are sent, nothing stands in the way.
+        made.world = world(answers)
+        await $.session.append(sent('call-3', command))
+        await made.clock.settle()
+        const sentOff = await $.ui.mount({ ...row('call-3', command), surface: 'terminal' })
+        expect(said(await sentOff.drawn())).toContain('✓ gate at this merge: ready to merge')
+        await sentOff.unmount()
+      })
+    }
+
+    const others: [string, string, Partial<World>][] = [
+      ['another pull request', 'gh pr merge 8', { pull: json(pullJson({ number: 8, headRefName: 'feature/other', url: 'https://github.com/octo/demo/pull/8' })) }],
+      ['a branch of the same name in a fork', 'gh pr merge 7', { pull: json(pullJson({ isCrossRepository: true })) }],
+      ['a branch of the same name in another repository', 'gh pr merge 7 --repo octo/other', { pull: json(pullJson({ url: 'https://github.com/octo/other/pull/7' })) }],
+      ["a branch of the same name with another owner", 'gh pr merge 7 --repo alice/demo', { pull: json(pullJson({ url: 'https://github.com/alice/demo/pull/7' })) }],
+      ['a branch of the same name on another host', 'gh pr merge 7 --repo git.example.com/octo/demo', { pull: json(pullJson({ url: 'https://git.example.com/octo/demo/pull/7' })) }],
+      ['a folder whose repository cannot be told', 'gh pr merge 7', { remotes: out('') }],
+      ['a folder with no branch', 'gh pr merge 7', { branch: out('\n') }],
+      ['no repository here', 'gh pr merge 7 --repo octo/demo', { head: failed('fatal: not a git repository (or any of the parent directories): .git', 128) }],
+    ]
+    for (const [name, command, answers] of others) {
+      test(`${name}: no comparison`, async ($, on) => {
+        const made = engine(on, world({ ...UNSENT, ...answers }))
+        await $.session.append(sent('call-1', command))
+        await made.clock.settle()
+        const ui = await $.ui.mount({ ...row('call-1', command), surface: 'terminal' })
+        const text = said(await ui.drawn())
+        expect(text).toContain('✓ gate at this merge: ready to merge')
+        expect(text).not.toMatch(/folder/)
+        await ui.unmount()
+        expect(made.seen.map(argv => partOf(argv))).not.toContain('distance')
+        expect(asks(made)).toBe(4)
+      })
+    }
   })
 
   test('a merge pinned to another head, or to none, says so', async ($, on) => {
@@ -287,7 +380,7 @@ describe('under a merge command', () => {
     // A subagent that names the repository is read there.
     await $.session.append(sent('call-7', 'gh pr merge 7 -R octo/demo', 'agent-1'))
     await made.clock.settle()
-    expect(made.seen[0]?.slice(0, 6)).toEqual(['gh', 'pr', 'view', '7', '--repo', 'github.com/octo/demo'])
+    expect(made.seen.find(argv => argv[0] === 'gh')?.slice(0, 6)).toEqual(['gh', 'pr', 'view', '7', '--repo', 'github.com/octo/demo'])
 
     // A row from before the mod was loaded, and one whose read is refused.
     const old = await $.ui.mount({ ...row('call-8', 'gh pr merge 7'), surface: 'terminal' })
@@ -387,6 +480,29 @@ describe('when it reads', () => {
       expect(text).toMatch(/nightly\s+ci, pull_request, not a gate/)
       expect(text).toMatch(/bob\s+people/)
       await ui.unmount()
+    }
+  })
+
+  test('with a job named, a workflow still going is said everywhere, and nothing is ticked', { options: { jobs: 'build' } }, async ($, on) => {
+    const going = runJson({ id: 901, check_suite_id: 51, workflow_id: 4, name: 'deploy check', status: 'waiting', conclusion: null })
+    const made = engine(on, world({ runs: json(runsJson([runJson(), going])) }))
+    await $.session.start(START)
+    await made.clock.settle()
+    await $.session.append(sent('call-1', 'gh pr merge 7'))
+    await made.clock.settle()
+    for (const surface of SURFACES) {
+      const footer = await $.ui.mount({ ...FOOTER, surface })
+      expect(said(await footer.drawn()), surface).toBe('focus & gate ? 1/1 green, 1 review')
+      await footer.unmount()
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const text = said(await ui.drawn())
+      expect(text, surface).toMatch(/\? Not known\n.*the workflow deploy check has not finished \(waiting\)/)
+      expect(text, surface).toContain('1 of 1 green')
+      expect(text, surface).not.toContain('Ready to merge')
+      await ui.unmount()
+      const merge = await $.ui.mount({ ...row('call-1', 'gh pr merge 7'), surface })
+      expect(said(await merge.drawn()), surface).toMatch(/\? gate at this merge: not known.*\? 1\/1 green[\s\S]*the workflow deploy check has not finished \(waiting\)/)
+      await merge.unmount()
     }
   })
 })

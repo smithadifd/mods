@@ -101,6 +101,14 @@ export function parsePull(data: unknown): Known<Pull> {
   })
 }
 
+/** A pull request asked for by its number or branch. `isFork` tells its branch from one of the same name in the repository. */
+export function parseNamed(data: unknown): Known<{ pull: Pull; isFork: boolean }> {
+  const pull = parsePull(data)
+  if (!pull.known) return pull
+  if (!isObject(data) || typeof data.isCrossRepository !== 'boolean') return unknown('the pull request came back without saying whether its branch is in a fork')
+  return known({ pull: pull.value, isFork: data.isCrossRepository })
+}
+
 /** GitHub's short list of the head's checks. `text` is the whole list in one spelling, to tell a change by. */
 export type Summary = { rows: (Check & { run: number | null })[]; text: string; isRunning: boolean }
 

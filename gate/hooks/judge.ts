@@ -57,6 +57,8 @@ export type Jobs = {
   earlierRuns: number
   /** True while these come from GitHub's short list, which is never enough for a tick. */
   isSummary: boolean
+  /** With jobs named: why a workflow leaves open whether one of them is still to come. Never counted as a job. */
+  open: string[]
 }
 
 const ORDER: Readonly<Record<Tone, number>> = { red: 0, unknown: 1, waiting: 2, other: 3, green: 4 }
@@ -103,10 +105,16 @@ export function jobsOf(evidence: Evidence, options: Options): Known<Jobs> {
   }
 
   // A run can be unfinished, or have ended badly, while every job it lists is green: later jobs are listed only once
-  // they start, and a run waiting for approval lists none. Such a run gets a row of its own.
+  // they start, and a run waiting for approval lists none. Such a run gets a row of its own. That row gates only where
+  // no jobs are named; where they are, a run that can still start one of them, or that never got to its jobs, is said.
+  const open: string[] = []
   for (const run of kept) {
     const tones = run.suite === null ? [] : (tonesOf.get(run.suite) ?? [])
     const whole = toneOf(run.status, run.conclusion)
+    if (options.jobs.length > 0) {
+      if (run.status !== 'completed') open.push(`the workflow ${brief(run.name)} has not finished (${whole.word}) and may still start a job that gates`)
+      else if (whole.tone !== 'green' && tones.length === 0) open.push(`the workflow ${brief(run.name)} ended without listing a job (${whole.word})`)
+    }
     const isShown = whole.tone === 'green' ? tones.length > 0 : tones.some(tone => tone !== 'green')
     if (isShown) continue
     const row = whole.tone === 'green' ? { tone: 'unknown' as const, word: 'no jobs' } : whole
@@ -128,6 +136,7 @@ export function jobsOf(evidence: Evidence, options: Options): Known<Jobs> {
     skipped: gates.filter(row => row.word === 'skipped').length,
     earlierRuns: left.length,
     isSummary: evidence.isSummary,
+    open,
   })
 }
 
@@ -187,10 +196,15 @@ export function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`
 }
 
+/** A name short enough to stand inside a sentence. */
+function brief(name: string): string {
+  return name.length > 32 ? `${name.slice(0, 31)}…` : name
+}
+
 /** The jobs that are not green, by name and what they came to. */
 function notGreen(jobs: Jobs): string {
   const rows = jobs.rows.filter(row => row.isGate && row.tone !== 'green')
-  const shown = rows.slice(0, 3).map(row => `${row.name.length > 32 ? `${row.name.slice(0, 31)}…` : row.name} ${row.word}`)
+  const shown = rows.slice(0, 3).map(row => `${brief(row.name)} ${row.word}`)
   const more = rows.length - shown.length
   return `${rows.length} of ${count(jobs.total, 'job')} not green: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
@@ -200,6 +214,9 @@ const GITHUB_SAYS: Readonly<Record<string, string>> = {
   BEHIND: 'GitHub says the branch is behind its base',
   DIRTY: 'GitHub says there is a conflict with the base',
 }
+
+/** Said of a merge command: its own merge may be the one that was read. */
+export const MERGED = 'the pull request was already merged when it was read'
 
 /**
  * The whole gate. `ready` takes every part being known and none of them bad: anything unread leaves it `not-known`,
@@ -215,11 +232,13 @@ export function judge(evidence: Evidence, options: Options): Judged {
   const unread = (text: string): void => void reasons.push({ kind: 'unknown', text })
 
   if (pull.state === 'closed') bad('the pull request is closed')
+  if (pull.state === 'merged') unread(MERGED)
   if (pull.isDraft) bad('it is still a draft')
 
   if (!jobs.known) unread(`jobs not known: ${jobs.why}`)
   else if (jobs.value.green !== jobs.value.total || jobs.value.total === 0) bad(notGreen(jobs.value))
   else if (jobs.value.isSummary) unread('some checks are still running; every job is read in full once they end')
+  if (jobs.known) for (const text of jobs.value.open) unread(text)
 
   if (!reviews.known) unread(`reviews not known: ${reviews.why}`)
   else {
@@ -290,12 +309,12 @@ export function markOf(tone: Tone): string {
   return MARKS[tone]
 }
 
-/** The one mark for a set of jobs: the worst of them, and a tick only when every one is green. */
+/** The one mark for a set of jobs: the worst of them, and a tick only when every one is green and none is to come. */
 export function markOfJobs(jobs: Jobs): string {
   const tones = jobs.rows.filter(row => row.isGate).map(row => row.tone)
   for (const tone of ['red', 'unknown', 'waiting', 'other'] as const) if (tones.includes(tone)) return markOf(tone)
   if (tones.length === 0) return markOf('unknown')
-  return markOf(jobs.isSummary ? 'waiting' : 'green')
+  return markOf(jobs.isSummary ? 'waiting' : jobs.open.length > 0 ? 'unknown' : 'green')
 }
 
 export function jobsPhrase(jobs: Known<Jobs>): string {

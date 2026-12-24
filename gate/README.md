@@ -6,13 +6,14 @@ It reads through `git` and `gh`, and never merges, comments, fetches or changes 
 
 ## Install
 
-At the prompt of a terminal session:
+From a clone of this repository, start a session with the mod:
 
 ```
-/plugin install gate --marketplace smithadifd/mods
+git clone https://github.com/smithadifd/mods
+claude --plugin-dir ./mods/gate
 ```
 
-To run it from a clone, start a session with `claude --plugin-dir ./gate`. It needs `git` 2.22 or newer and [`gh`](https://cli.github.com), signed in with `gh auth login`.
+Once this repository's marketplace file lists the mod, `/plugin install gate --marketplace smithadifd/mods` at the prompt of a terminal session installs it. It needs `git` 2.22 or newer and [`gh`](https://cli.github.com), signed in with `gh auth login`.
 
 ## What it draws
 
@@ -25,7 +26,7 @@ gate ✓ 6/6 green, 2 reviews, read 14m ago
 gate ? jobs not known
 ```
 
-The mark is the worst of the jobs: `✗` one failed, `?` one is not known, `…` one is still going, `○` one ended without passing (skipped, cancelled, neutral or stale), `✓` every one passed. The segment adds `draft`, `2 unpushed` when your folder has commits the pull request lacks, and the age of the reading once it is older than two minutes (`runningSeconds`). With no repository, branch, remote or pull request it draws nothing.
+The mark is the worst of the jobs: `✗` one failed, `?` one is not known, `…` one is still going, `○` one ended without passing (skipped, cancelled, neutral or stale), `✓` every one passed. With `jobs` set it is also `?` while a workflow leaves open whether one of them is still to come. The segment adds `draft`, `2 unpushed` when your folder has commits the pull request lacks, and the age of the reading once it is older than two minutes (`runningSeconds`). With no repository, branch, remote or pull request it draws nothing.
 
 **A band above the prompt**, with a Hide button, only when the head has moved since the last review, or when GitHub's request limit hides a gate that was shown before. It goes away when the new head is reviewed or GitHub answers again, and comes back if the head moves again. The author's own replies do not count as a review, unless the author is the only reviewer.
 
@@ -37,7 +38,9 @@ The mark is the worst of the jobs: `✗` one failed, `?` one is not known, `…`
 - your folder's commit against the pull request's, with the commits that are not on it yet;
 - the merge line, pinned to the head that was read: `gh pr merge 7 --repo octo/demo --match-head-commit <commit>`. Copy it with `c`. The mod never runs it, and it names no merge method, so `gh` asks you for one.
 
-**Two lines under a `gh pr merge` command** in the transcript: the gate as it stood when the command was sent. They stay as they were, whatever happens to the pull request later. The mod reads the pull request the command names. When it cannot tell which one that is (a shell variable, a `cd` first, two merges in one command), it says the gate is not known.
+**Two lines under a `gh pr merge` command** in the transcript: the gate as it stood when the command was sent. They stay as they were, whatever happens to the pull request later. The mod reads the pull request the command names. When it cannot tell which one that is (a shell variable, a `cd` first, two merges in one command), it says the gate is not known. It says so too when the pull request was already merged: the reading runs beside the command, so that can be the very merge you sent.
+
+A merge command that names your folder's own pull request, by number, branch or address, has your folder's commits compared as a bare `gh pr merge` does. They are not compared, and the lines say nothing about them, when it names another pull request or one whose branch is in a fork, or when the mod cannot tell your folder's repository from its remotes.
 
 ## When it says ready
 
@@ -47,10 +50,10 @@ Every one of these has to be known and good:
 - every job that gates has concluded `success` on the head, and every workflow run on that head has finished. Skipped, cancelled and neutral are not green;
 - someone has approved that head. With review families set, someone from each family has;
 - nobody's request for changes still stands, and the head has not moved since the last review;
-- your folder has no commits that the pull request lacks;
+- your folder has no commits that the pull request lacks (under a merge command, where the two are compared);
 - GitHub itself reports no conflict and no unmet branch rule.
 
-Anything that could not be read makes it `Not known`, never ready: no run on the head, a refused read, an answer that is cut short or is for another commit, or a conclusion the mod has not heard of.
+Anything that could not be read makes it `Not known`, or `Not ready` where something else is wrong as well, and never ready: no run on the head, a refused read, an answer that is cut short or is for another commit. A job with a conclusion the mod has not heard of is not green.
 
 When a workflow ran more than once on the same head for the same event, the newest run counts and the pane says how many were left out.
 
@@ -58,7 +61,7 @@ When a workflow ran more than once on the same head for the same event, the newe
 
 | Option | Default | What it is |
 | --- | --- | --- |
-| `jobs` | empty | The names of the jobs that must be green, separated by semicolons: `build; test (22)`. The names are the ones the pane shows. Empty counts every job on the head. A named job that has not run is not green; the others are still listed. |
+| `jobs` | empty | The names of the jobs that must be green, separated by semicolons: `build; test (22)`. The names are the ones the pane shows. Empty counts every job on the head. A named job that has not run is not green; the others are still listed. The gate is then not known while any workflow on the head has not finished, since it may still start a job of a named name, and when one ended without passing and lists no job at all. So a workflow that waits for an approval keeps the gate at not known until it is approved and has finished. |
 | `reviewFamilies` | empty | Labels for groups of reviewers by login: `people=alice+bob; bots=review-bot`. Each group must approve the head. Empty asks for one approval from anyone. |
 | `refreshSeconds` | `900` | While nothing runs: how often to ask GitHub one question, 300 at least. `0` turns the timer off; what you do and what is sent is then still followed. |
 | `runningSeconds` | `120` | While checks run: how often to ask GitHub one question, 60 at least. `0` asks no more often than at other times. |
@@ -96,7 +99,7 @@ GitHub allows most accounts 5,000 requests an hour, shared by everything that us
 
 **Sessions on this machine share a reading.** The one that reads puts the result in the mod's own store, under the repository and the branch, with the head and the time; the others draw it with its age and ask nothing. Two that want to read at once make one reading. One that is killed while it reads holds the others up for two minutes at most. A stored reading that does not parse, is for another repository, branch or head, or is too old is dropped, and a session that cannot use the store reads alone. What is stored holds the pull request's title, jobs and reviews, and nothing of your folder or options. A session that reads removes what is more than a day old.
 
-**When GitHub's request limit is used up**, the gate is not known, in every place it is drawn and in every session, and nothing older is shown in its place. The mod then asks nothing, not for Refresh or a merge command either, until the time GitHub names. Without such a time it waits 2 minutes, then 4, then 8, up to an hour. After that it makes a full reading.
+**When GitHub's request limit is used up**, the gate is not known, in every place it is drawn, and nothing older is shown in its place; the other sessions follow within half a minute. A merge command that this session was reading at that moment is not known either. The mod then asks nothing, not for Refresh or a merge command either, until the time GitHub names. Without such a time it waits 2 minutes, then 4, then 8, up to an hour. After that it makes a full reading.
 
 ## What it runs
 

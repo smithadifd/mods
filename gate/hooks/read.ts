@@ -1,13 +1,14 @@
 import type { ProcessRunResult } from 'claude-code'
 
-import type { Check, Evidence, Known, Local, Pull, PullRef, Reading, WorkflowRun } from '../types'
+import type { Check, Evidence, Known, Local, Pull, Reading, WorkflowRun } from '../types'
 import { READS, argvFor, isHost, isOwner, isRepo, isSha } from './commands'
 import type { ReadName, Slots } from './commands'
-import { clean, known, parseChecks, parseJson, parseLastRunHead, parseLook, parsePull, parseRuns, parseStatuses, unknown } from './github'
+import { clean, known, parseChecks, parseJson, parseLastRunHead, parseLook, parseNamed, parseRuns, parseStatuses, unknown } from './github'
 import type { Page, Summary } from './github'
 import { Limit, limitIn, parseReset } from './limits'
 import type { Interface } from './limits'
 import type { RepoName, Target } from './merge'
+import { isSame } from './shared'
 
 /** Runs one command of the list and answers how it ended. */
 export type Run = (argv: readonly string[]) => Promise<ProcessRunResult>
@@ -193,7 +194,10 @@ export async function readFolder(run: Run): Promise<{ kind: 'folder'; folder: Fo
   return { kind: 'folder', folder: { head, branch, sent: [...new Set(shas)].sort(), remotes: list, place: placeIn(list) } }
 }
 
-/** The gate of the pull request a merge command names, read in full and live, merged or not. */
+/**
+ * The gate of the pull request a merge command names, read in full and live, merged or not. The folder is compared with
+ * it when the pull request is of the folder's own repository and branch, however the command names it.
+ */
 export async function readTarget(run: Run, target: Target): Promise<Reading> {
   const { selector, repo } = target
   if (selector.kind === 'current') {
@@ -204,14 +208,20 @@ export async function readTarget(run: Run, target: Target): Promise<Reading> {
     const local = await localOf(run, answer.pull, found.folder)
     return { kind: 'pull', evidence: { ...(await readEvidence(run, answer.pull, answer.summary.text)), local } }
   }
-  const place: Partial<PullRef> = repo ?? {}
-  const slots: Slots = { host: place.host, owner: place.owner, repo: place.repo }
-  const pull =
+  const slots: Slots = { ...repo }
+  const [found, named] = await Promise.all([
+    // Asked at once, since the merge itself can move the folder to another branch.
+    readFolder(run),
     selector.kind === 'number'
-      ? await askJson(run, repo === null ? 'pullByNumber' : 'pullByNumberIn', { ...slots, number: String(selector.number) }, parsePull)
-      : await askJson(run, repo === null ? 'pullByBranch' : 'pullByBranchIn', { ...slots, branch: selector.branch }, parsePull)
-  if (!pull.known) return noPull(pull.why, selector.kind === 'branch' ? selector.branch : '')
-  return { kind: 'pull', evidence: await readEvidence(run, pull.value, '') }
+      ? askJson(run, repo === null ? 'pullByNumber' : 'pullByNumberIn', { ...slots, number: String(selector.number) }, parseNamed)
+      : askJson(run, repo === null ? 'pullByBranch' : 'pullByBranchIn', { ...slots, branch: selector.branch }, parseNamed),
+  ])
+  if (!named.known) return noPull(named.why, selector.kind === 'branch' ? selector.branch : '')
+  const { pull, isFork } = named.value
+  const folder = found.kind === 'folder' ? found.folder : null
+  const isOwn = folder !== null && folder.place !== null && !isFork && folder.branch === pull.branch && isSame(pull.ref, folder.place)
+  const local = isOwn ? await localOf(run, pull, folder) : null
+  return { kind: 'pull', evidence: { ...(await readEvidence(run, pull, '')), local } }
 }
 
 /** When the limit starts again, asked once after a refusal; GitHub does not count this question against the limit. */

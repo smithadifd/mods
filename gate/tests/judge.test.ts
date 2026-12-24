@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { Check, Review, WorkflowRun } from '../types'
-import { known, parseChecks, parseLook, parsePull, parseRuns, parseStatuses, unknown } from '../hooks/github'
+import { known, parseChecks, parseLook, parseNamed, parsePull, parseRuns, parseStatuses, unknown } from '../hooks/github'
 import { jobsOf, jobsPhrase, judge, mergeLine, movedOf, reviewsOf, segmentOf, toneOf } from '../hooks/judge'
 import { optionsFrom } from '../hooks/options'
 import { HEAD, MINE, NOW, NO_OPTIONS, OLD, checkJson, checksJson, evidence, pullJson, rollJson, runJson, runsJson } from './world'
@@ -115,6 +115,79 @@ describe('jobs', () => {
     expect(missing.standing).toBe('not-ready')
     expect(texts(missing.reasons)).toContain('1 of 2 jobs not green: test (22, linux) not seen')
   })
+
+  describe('with jobs named and all of them green', () => {
+    const options = optionsFrom({ jobs: 'build' })
+    const other = (over: Partial<WorkflowRun>, checks: Check[] = []): ReturnType<typeof evidence> =>
+      evidence({ checks: known([check('build', 'success'), ...checks]), runs: known([run(), run({ id: 901, suite: 51, workflow: 4, name: 'deploy check', ...over })]) })
+    /** Not known, by the one reason that names the workflow; the named job is still counted as the green it is. */
+    const isOpen = (one: ReturnType<typeof evidence>, words: string, name: string): void => {
+      const judged = judge(one, options)
+      expect(judged.standing, name).toBe('not-known')
+      expect(judged.reasons, name).toEqual([{ kind: 'unknown', text: `the workflow deploy check ${words}` }])
+      expect(judged.jobs, name).toMatchObject({ known: true, value: { total: 1, green: 1 } })
+      expect(jobsPhrase(judged.jobs), name).toBe('? 1/1 green')
+    }
+
+    test('a workflow that has not finished leaves the gate not known, whatever it lists', () => {
+      const words: [string, string][] = [
+        ['queued', 'queued'],
+        ['in_progress', 'running'],
+        ['waiting', 'waiting'],
+        ['requested', 'requested'],
+        ['pending', 'pending'],
+        ['a_new_status', 'not known'],
+      ]
+      for (const [status, word] of words) {
+        const said = `has not finished (${word}) and may still start a job that gates`
+        isOpen(other({ status, conclusion: null }), said, status)
+        isOpen(other({ status, conclusion: null }, [check('nightly', 'success', { suite: 51 })]), said, `${status}, one job passed`)
+        isOpen(other({ status, conclusion: null }, [check('nightly', null, { suite: 51 })]), said, `${status}, one job going`)
+      }
+      // The same holds for the workflow that lists the named job itself.
+      const own = judge(evidence({ runs: known([run({ status: 'in_progress', conclusion: null })]) }), options)
+      expect(own.standing).toBe('not-known')
+      expect(texts(own.reasons)).toContain('the workflow ci has not finished')
+    })
+
+    test('one that ended without passing and lists no job, at start-up or for want of an approval, does so too', () => {
+      const words: [string | null, string][] = [
+        ['startup_failure', 'did not start'],
+        ['action_required', 'needs action'],
+        ['failure', 'failed'],
+        ['timed_out', 'timed out'],
+        ['cancelled', 'cancelled'],
+        ['skipped', 'skipped'],
+        ['neutral', 'neutral'],
+        ['stale', 'stale'],
+        ['a_new_word', 'not known'],
+        [null, 'not known'],
+      ]
+      for (const [conclusion, word] of words) isOpen(other({ conclusion }), `ended without listing a job (${word})`, String(conclusion))
+      isOpen(other({ conclusion: 'startup_failure', suite: null }), 'ended without listing a job (did not start)', 'a run with no suite')
+    })
+
+    test('one that finished changes nothing, though a job that is not named failed in it', () => {
+      const isReady = (one: ReturnType<typeof evidence>, name: string): void => {
+        const judged = judge(one, options)
+        expect([judged.standing, texts(judged.reasons), jobsPhrase(judged.jobs)], name).toEqual(['ready', '', '✓ 1/1 green'])
+      }
+      isReady(other({ conclusion: 'failure' }, [check('nightly', 'failure', { suite: 51 })]), 'a red job')
+      isReady(other({ conclusion: 'cancelled' }, [check('nightly', 'cancelled', { suite: 51 })]), 'a cancelled job')
+      isReady(other({}, [check('nightly', 'success', { suite: 51 })]), 'a green job')
+      isReady(other({}), 'it passed')
+      // An earlier run of a workflow that ran again since is not looked at.
+      isReady(evidence({ runs: known([run({ id: 800, suite: 40, conclusion: 'startup_failure' }), run()]) }), 'an earlier run')
+    })
+
+    test('a named job that is not green still shuts the gate, and is all that is counted', () => {
+      const one = other({ status: 'in_progress', conclusion: null })
+      const judged = judge({ ...one, checks: known([check('build', 'failure')]) }, options)
+      expect(judged.standing).toBe('not-ready')
+      expect(jobsPhrase(judged.jobs)).toBe('✗ 0/1 green')
+      expect(texts(judged.reasons)).toContain('1 of 1 job not green: build failed')
+    })
+  })
 })
 
 describe('reviews', () => {
@@ -191,6 +264,7 @@ describe('ready', () => {
     const cases: [string, ReturnType<typeof evidence>, string, string][] = [
       ['draft', evidence({}, { isDraft: true, mergeState: 'DRAFT' }), 'not-ready', 'still a draft'],
       ['closed', evidence({}, { state: 'closed' }), 'not-ready', 'is closed'],
+      ['merged', evidence({}, { state: 'merged', mergeState: 'UNKNOWN' }), 'not-known', 'already merged when it was read'],
       ['local ahead', evidence({ local: { head: MINE, branch: 'feature/retry', ahead: 2, behind: 0 } }), 'not-ready', '2 commits in this folder are not on the pull request'],
       ['not fetched', evidence({ local: { head: MINE, branch: 'feature/retry', ahead: null, behind: null } }), 'not-known', 'cannot compare'],
       ['reviews refused', evidence({}, { reviews: unknown('no list') }), 'not-known', 'reviews not known: no list'],
@@ -268,6 +342,14 @@ describe('what comes back from GitHub', () => {
     }
     const odd = parsePull(pullJson({ reviews: undefined }))
     expect(odd.known && odd.value.reviews.known).toBe(false)
+
+    // Asked for by name, it also has to say whether its branch is in a fork.
+    const isFork = (isCrossRepository: unknown): boolean | null => {
+      const named = parseNamed(pullJson({ isCrossRepository }))
+      return named.known ? named.value.isFork : null
+    }
+    expect([isFork(true), isFork(false), isFork(undefined), isFork(null), isFork('false'), isFork(0)]).toEqual([true, false, null, null, null, null])
+    expect(parseNamed(pullJson({ headRefOid: '1a2b3c4' })).known).toBe(false)
   })
 
   test('the short list of checks says whether one is running, and one odd entry makes the whole answer unknown', () => {
