@@ -14,6 +14,12 @@ const PANE = 'denials'
 const READ_MS = 2_000
 /** How long a session's end waits for the last write. The engine gives every mod's hooks together 1.5 seconds there. */
 const END_MS = 1_000
+/** An unchanged tally is written again at a turn's end once it is older than this, so the cleanup, which goes by the time, can tell its session is running. */
+const FRESH_MS = 24 * 60 * 60 * 1000
+/** How often one save is tried. A try misses when the entry's version has changed since it was read. */
+const TRIES = 5
+/** Shown when every try missed. */
+const MISSED = "This session's tally was not stored: its entry in the store kept changing."
 
 // Change the tag when DenialsLog's fields change: it declines what an earlier version stored.
 const log = atom({ plugin: 'denials', key: 'log' } as const, emptyLog(null), { shape: 'log-1' })
@@ -56,8 +62,12 @@ function count($: EngineInterface, note: Note | null): void {
 /** What this copy of the mod wrote last: the session's id, then its counts. */
 let written = ''
 
-/** Puts the session's counts, and nothing of any call, in the shared store under the session's id. */
-function save($: EngineInterface): void {
+/**
+ * Puts the session's counts, and nothing of any call, in the shared store under the session's id.
+ *
+ * The last save of a session always writes: an entry left with its old time could go to another session's cleanup.
+ */
+function save($: EngineInterface, isLast: boolean): void {
   later($, async isLate => {
     const held = await read($, log)
     const { sessionId } = held
@@ -65,10 +75,13 @@ function save($: EngineInterface): void {
     const counts = tally(held)
     const text = sessionId + JSON.stringify(counts)
     if (counts.denied + counts.asked === 0 && !written.startsWith(sessionId)) return
-    // Another session's cleanup, or a person, may have removed the entry.
-    if (text === written && (await $.store.get(sessionId)) !== undefined) return
-    // Two tries: the first can meet a write of ours that landed after its limit, and that one is older.
-    for (let tries = 0; tries < 2; tries += 1) {
+    if (text === written && !isLast) {
+      // Another session's cleanup, or a person, may have removed the entry.
+      const at = parseStored(await $.store.get(sessionId))?.at ?? null
+      if (at !== null && (await $.clock.now()) - at <= FRESH_MS) return
+    }
+    // A try can meet a cleanup, or a write of ours that landed after its limit, and that one is older.
+    for (let tries = 0; tries < TRIES; tries += 1) {
       const own = await $.store.get(sessionId, { isVersioned: true })
       const stored: DenialsStored = { ...counts, at: await $.clock.now() }
       if (isLate()) return
@@ -80,6 +93,7 @@ function save($: EngineInterface): void {
       if (own.value === undefined) later($, isTidyLate => tidy($, sessionId, isTidyLate))
       return
     }
+    $.ui.log(MISSED)
   })
 }
 
@@ -113,13 +127,13 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const completed = await next(e)
-    save($)
+    save($, false)
     return completed
   })
 
   on('session.end', async ($, e, next) => {
     const ended = await next(e)
-    save($)
+    save($, true)
     // After either the process goes on under another session, which starts at zero.
     if (e.reason === 'clear' || e.reason === 'resume') {
       later($, async () => void (await update($, log, was => (was.sessionId === e.sessionId ? emptyLog(null) : was))))

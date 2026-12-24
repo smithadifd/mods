@@ -36,12 +36,12 @@ function shared(entries: [string, unknown][]) {
       set: async (key: string, value: unknown, options?: { ifVersion: number }) => {
         if (options !== undefined && options.ifVersion !== version(key)) return { isSet: false, version: version(key) }
         write(key, value)
-        return { isSet: true, version: version(key) }
+        return options === undefined ? undefined : { isSet: true, version: version(key) }
       },
       delete: async (key: string, options?: { ifVersion: number }) => {
         if (options !== undefined && options.ifVersion !== version(key)) return { isDeleted: false, version: version(key) }
         held.delete(key)
-        return { isDeleted: true, version: 0 }
+        return options === undefined ? undefined : { isDeleted: true, version: 0 }
       },
     },
   } as unknown as World

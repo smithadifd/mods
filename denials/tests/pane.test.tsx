@@ -2,6 +2,8 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { tidy } from '../hooks/tidy'
+
 type On = Parameters<TestBody>[1]
 type Engine = Parameters<TestBody>[0]
 
@@ -26,8 +28,8 @@ const PANE = {
 
 const STATUS = { plugin: 'denials', component: 'SessionMode', requestId: 'mode', props: { modes: ['focus'] } } as const
 
-/** Calls on the shared store that a test holds back: each waits for the promise, and only then reads or writes. */
-type Held = { get?: (key: string, isVersioned: boolean) => Promise<void>; set?: () => Promise<void> }
+/** Calls on the shared store that a test holds back: each waits for the promise, and only then reads or writes. `got` runs once a read is made. */
+type Held = { get?: (key: string, isVersioned: boolean) => Promise<void>; got?: () => void; set?: () => Promise<void> }
 
 const never = () => new Promise<void>(() => undefined)
 
@@ -54,31 +56,44 @@ function engine(on: On, entries: Record<string, unknown> = {}, now = 0) {
   const held: Held = {}
   const writes: string[] = []
   const opened: string[] = []
+  const lines: { text: string; to: string }[] = []
   const version = (key: string) => (stored.has(key) ? (versions.get(key) ?? 1) : 0)
+  /** A write, from this session or another. Every one gives the key a version it never had. */
+  const put = (key: string, value: unknown, ifVersion?: number) => {
+    if (ifVersion !== undefined && ifVersion !== version(key)) return { isSet: false, version: version(key) }
+    last += 1
+    stored.set(key, value)
+    versions.set(key, last)
+    return ifVersion === undefined ? undefined : { isSet: true, version: last }
+  }
+  const drop = (key: string, ifVersion?: number) => {
+    if (ifVersion !== undefined && ifVersion !== version(key)) return { isDeleted: false, version: version(key) }
+    stored.delete(key)
+    return ifVersion === undefined ? undefined : { isDeleted: true, version: 0 }
+  }
   on('store.get', async (_, e) => {
     await held.get?.(e.key, e.isVersioned === true)
-    return e.isVersioned ? { value: stored.get(e.key), version: version(e.key) } : { value: stored.get(e.key) }
+    const answer = e.isVersioned ? { value: stored.get(e.key), version: version(e.key) } : { value: stored.get(e.key) }
+    held.got?.()
+    return answer
   })
   on('store.set', async (_, e) => {
     await held.set?.()
-    if (e.ifVersion !== undefined && e.ifVersion !== version(e.key)) return { value: { isSet: false, version: version(e.key) } }
-    last += 1
-    stored.set(e.key, e.value)
-    versions.set(e.key, last)
-    writes.push(e.key)
-    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: last } }
+    const answer = put(e.key, e.value, e.ifVersion)
+    if (answer?.isSet !== false) writes.push(e.key)
+    return { value: answer }
   })
-  on('store.delete', (_, e) => {
-    if (e.ifVersion !== undefined && e.ifVersion !== version(e.key)) return { value: { isDeleted: false, version: version(e.key) } }
-    stored.delete(e.key)
-    return { value: e.ifVersion === undefined ? undefined : { isDeleted: true, version: 0 } }
-  })
+  on('store.delete', (_, e) => ({ value: drop(e.key, e.ifVersion) }))
   on('store.keys', () => ({ value: [...stored.keys()] }))
   on('session.id', () => ({ value: at.session }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('command.register', () => ({ value: { command: 'denials' } }))
+  on('ui.log', (_, e) => {
+    lines.push({ text: e.text, to: e.to })
+    return { value: undefined }
+  })
   on('ui.open', (_, e) => {
     opened.push(e.id)
     return { value: { isPlaced: true } }
@@ -90,7 +105,22 @@ function engine(on: On, entries: Record<string, unknown> = {}, now = 0) {
     if (text.includes('quiet') || e.tool === 'Silent') return { decision: 'deny' }
     return { decision: 'allow' }
   })
-  return { at, clock, held, opened, stored, writes }
+  /** Another session's cleanup of the same store at the time `when`, the real one. It has read `key` for the last time when `reread` runs. */
+  const cleanup = (when: number, key: string, reread: () => Promise<void>) => {
+    const store = {
+      keys: async () => [...stored.keys()],
+      get: async (one: string, options?: { isVersioned: true }) => {
+        if (options === undefined) return stored.get(one)
+        const answer = { value: stored.get(one), version: version(one) }
+        if (one === key) await reread()
+        return answer
+      },
+      set: async (one: string, value: unknown, options?: { ifVersion: number }) => put(one, value, options?.ifVersion),
+      delete: async (one: string, options?: { ifVersion: number }) => drop(one, options?.ifVersion),
+    }
+    return tidy({ clock: { now: async () => when }, store } as unknown as Parameters<typeof tidy>[0], 'another', () => false)
+  }
+  return { at, cleanup, clock, held, lines, opened, put, stored, writes }
 }
 
 function start($: Engine) {
@@ -105,6 +135,10 @@ function check($: Engine, command: string, tool = 'Bash') {
 
 function endTurn($: Engine) {
   return $.turn.complete({ answer: 'Done.', durationMs: 5, isAborted: false, reason: 'answer', turnId: 'turn-1' })
+}
+
+function endSession($: Engine) {
+  return $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
 }
 
 /** The labels the footer would show, as the engine's own component receives them. */
@@ -552,6 +586,179 @@ describe('the shared store', () => {
     await endTurn($)
     await clock.advance(1)
     expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
+  })
+})
+
+describe('an unchanged tally at a turn\'s end', () => {
+  test('is written again once it is more than a day old, not at a day and not before', async ($, on) => {
+    const now = 100 * DAY
+    const { clock, stored, writes } = engine(on, {}, now)
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.settle()
+    for (const ms of [DAY - 1, 1]) {
+      await clock.advance(ms)
+      await endTurn($)
+      await clock.settle()
+      expect(writes).toEqual([SESSION])
+      expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: now })
+    }
+    await clock.advance(1)
+    await endTurn($)
+    await clock.settle()
+    expect(writes).toEqual([SESSION, SESSION])
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: now + DAY + 1 })
+  })
+
+  test('is written again when the entry has no time', async ($, on) => {
+    const now = 100 * DAY
+    const { clock, put, stored } = engine(on, {}, now)
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.settle()
+    put(SESSION, { ...ZERO, denied: 1 })
+    await endTurn($)
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: now })
+  })
+})
+
+describe('a save whose entry changes between its read and its write', () => {
+  const saves = [["a turn's end", endTurn], ["the session's end", endSession]] as const
+  for (const [name, save] of saves) {
+    test(`${name}: is tried again until it lands, and says nothing`, async ($, on) => {
+      const { clock, held, lines, put, stored } = engine(on)
+      await start($)
+      await check($, 'rm notes.txt')
+      await clock.settle()
+      let misses = 0
+      held.set = async () => {
+        if (misses === 4) return
+        misses += 1
+        put(SESSION, { ...ZERO, at: 0 })
+      }
+      await save($)
+      await clock.settle()
+      expect(misses).toBe(4)
+      expect(stored.get(SESSION)).toMatchObject({ denied: 1 })
+      expect(lines).toEqual([])
+    })
+
+    test(`${name}: gives up after five tries with one line, which names no session, path or number`, async ($, on) => {
+      const { clock, held, lines, put, writes } = engine(on)
+      await start($)
+      await check($, 'rm notes.txt')
+      await clock.settle()
+      let tries = 0
+      held.set = async () => {
+        tries += 1
+        put(SESSION, { ...ZERO, at: 0 })
+      }
+      // The clock stands still, so a session's end that waited for its limit would never come back.
+      await save($)
+      await clock.settle()
+      expect(tries).toBe(5)
+      expect(writes).toEqual([])
+      expect(lines).toHaveLength(1)
+      expect(lines[0]?.to).toBe('transcript')
+      expect(lines[0]?.text).toContain('was not stored')
+      expect(lines[0]?.text).not.toContain(SESSION)
+      expect(lines[0]?.text).not.toMatch(/[\d/]/)
+    })
+  }
+})
+
+describe('the end of a session, with a cleanup at work', () => {
+  const now = 100 * DAY
+  const later = now + 31 * DAY
+
+  /** A session whose tally is stored, and which then has no turn for 31 days. */
+  async function idle($: Engine, on: On, entries: Record<string, unknown> = {}) {
+    const world = engine(on, entries, now)
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await world.clock.settle()
+    expect(world.stored.get(SESSION)).toMatchObject({ denied: 1, at: now })
+    await world.clock.advance(31 * DAY)
+    return world
+  }
+
+  test('an unchanged tally that is still there is written with the present time', async ($, on) => {
+    const { stored } = await idle($, on)
+    await endSession($)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: later })
+  })
+
+  test('an entry removed long before the end stands again', async ($, on) => {
+    const { stored } = await idle($, on)
+    stored.delete(SESSION)
+    await endSession($)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: later })
+  })
+
+  test('an entry removed just before the last save reads it stands again', async ($, on) => {
+    const { held, stored } = await idle($, on)
+    let removed = 0
+    held.get = async () => {
+      if (removed === 0) removed += Number(stored.delete(SESSION))
+    }
+    await endSession($)
+    expect(removed).toBe(1)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: later })
+  })
+
+  test('an entry removed between the last save\'s read and its write stands again', async ($, on) => {
+    const { held, stored } = await idle($, on)
+    let removed = 0
+    held.got = () => {
+      if (removed === 0) removed += Number(stored.delete(SESSION))
+    }
+    await endSession($)
+    expect(removed).toBe(1)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: later })
+  })
+
+  test('an entry a cleanup had picked, and removes after the last save, stands', async ($, on) => {
+    const others = Array.from({ length: 500 }, (_, at): [string, unknown] => [`other-${at}`, { ...ZERO, at: later }])
+    const { cleanup, stored } = await idle($, on, Object.fromEntries(others))
+    let tell: () => void = () => undefined
+    const isPicked = new Promise<void>(done => { tell = done })
+    const slow = once()
+    const cleaned = cleanup(later, SESSION, () => {
+      tell()
+      return slow.hold()
+    })
+    await isPicked
+    await endSession($)
+    slow.release()
+    await cleaned
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: later })
+    expect(stored.size).toBe(501)
+  })
+
+  test('a session that counted nothing writes nothing', async ($, on) => {
+    const { stored, writes } = engine(on)
+    await start($)
+    await check($, 'ls')
+    await endSession($)
+    expect(writes).toEqual([])
+    expect(stored.size).toBe(0)
+  })
+
+  test('a session whose store could not be read writes nothing', async ($, on) => {
+    const earlier = { ...ZERO, denied: 4 }
+    const { clock, held, stored, writes } = engine(on, { [SESSION]: earlier })
+    held.get = never
+    await start($)
+    await check($, 'rm notes.txt')
+    await clock.advance(2_000)
+    held.get = undefined
+    await endSession($)
+    expect(writes).toEqual([])
+    expect(stored.get(SESSION)).toEqual(earlier)
   })
 })
 

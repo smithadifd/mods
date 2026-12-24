@@ -34,9 +34,13 @@ The list of calls is held by the running session and is never stored, because th
 
 The mod's own store, one file that your sessions share, gets counts only, under the session's id: denied, asked, asks with nobody named to answer them, counts by tool name, denials by kind of decider, and the time they were written. No command, path, rule or reason is stored. A session that restarts under the same id carries on from its counts.
 
-The store is cleaned up when a session adds its first counts and more than 500 sessions are held. Then only counts last written more than 30 days ago go, the oldest first, down to 500; the rest stay, even past 500. Cleanups that overlap keep to the same 500, unless the computer's clock is set back by more than 30 days while they run. A session that is still running and finds its counts gone writes them again at the end of its next turn.
+The store is cleaned up when a session adds its first counts and more than 500 sessions are held. Then only counts last written more than 30 days ago go, the oldest first, down to 500; the rest stay, even past 500. Cleanups that overlap keep to the same 500, unless the computer's clock is set back by more than 30 days while they run.
+
+A session writes its counts at the end of a turn when they have changed, are gone from the store, or were last written more than a day ago, and once more when it ends, changed or not. A session that never counted anything writes nothing. So while the store takes its writes, a session that had a turn in the last 29 days keeps its counts. One that had no turn for 30 days can lose them once more than 500 sessions are held; the end of its next turn, or its own end, writes them again. If it is killed without an end instead, its old count is lost, and a restart under the same id counts from zero.
 
 Nothing waits long for the store. If it does not answer when a session starts, the session counts from zero and its counts are not stored, so a smaller number never replaces the one held. If it does not answer when a session ends, the session ends after a second and the last counts may be missing.
+
+A write lands only if the session's entry has not changed since it was read; if it has, the session reads it again and tries again, five times in all. If every try misses, one dim line in the transcript says that the tally was not stored. After a turn, the end of the next one checks again. At a session's end there is no next one, the last counts may be missing, and Claude Code may close before it draws the line; it is then only in the debug log, if you run with `--debug`. A write the store refuses with an error is not tried again before the next turn's end, and nothing is shown.
 
 ## Checks
 
