@@ -40,6 +40,7 @@ export async function tidy($: Pick<EngineInterface, 'clock' | 'store'>, own: str
     if (key === own) continue
     if (isLate()) return
     const { value, version } = await $.store.get(key, { isVersioned: true })
+    if (isLate()) return
     const stored = parseStored(value)
     if (stored === null || stored.at !== at) continue
     if (at === null) await $.store.set(key, { ...stored.counts, at: now }, { ifVersion: version })

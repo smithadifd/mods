@@ -27,7 +27,7 @@ const PANE = {
 const STATUS = { plugin: 'denials', component: 'SessionMode', requestId: 'mode', props: { modes: ['focus'] } } as const
 
 /** Calls on the shared store that a test holds back: each waits for the promise, and only then reads or writes. */
-type Held = { get?: () => Promise<void>; set?: () => Promise<void> }
+type Held = { get?: (key: string, isVersioned: boolean) => Promise<void>; set?: () => Promise<void> }
 
 const never = () => new Promise<void>(() => undefined)
 
@@ -56,7 +56,7 @@ function engine(on: On, entries: Record<string, unknown> = {}, now = 0) {
   const opened: string[] = []
   const version = (key: string) => (stored.has(key) ? (versions.get(key) ?? 1) : 0)
   on('store.get', async (_, e) => {
-    await held.get?.()
+    await held.get?.(e.key, e.isVersioned === true)
     return e.isVersioned ? { value: stored.get(e.key), version: version(e.key) } : { value: stored.get(e.key) }
   })
   on('store.set', async (_, e) => {
@@ -410,6 +410,48 @@ describe('the shared store', () => {
     expect(stored.get('running')).toMatchObject({ denied: 3 })
     expect(stored.has(SESSION)).toBe(true)
     expect(stored.size).toBe(501)
+  })
+
+  test('a cleanup held up past its five seconds removes nothing more, not the tally it was reading either', async ($, on) => {
+    const now = 100 * DAY
+    const entries = Array.from({ length: 501 }, (_, at): [string, unknown] => [`other-${at}`, { ...ZERO, at: now - DAY }])
+    // With the session's own the store holds two too many, and these two are old enough to go.
+    entries[0] = ['oldest', { ...ZERO, at: now - 50 * DAY }]
+    entries[1] = ['old', { ...ZERO, at: now - 40 * DAY }]
+    const { clock, held, stored } = engine(on, Object.fromEntries(entries), now)
+    const slow = once()
+    let tell: () => void = () => undefined
+    const isReached = new Promise<void>(done => { tell = done })
+    // Only the cleanup reads another session's tally with its version.
+    held.get = (key, isVersioned) => {
+      if (key !== 'oldest' || !isVersioned) return Promise.resolve()
+      tell()
+      return slow.hold()
+    }
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await isReached
+    await clock.advance(5_000)
+    slow.release()
+    await clock.settle()
+    expect(['oldest', 'old'].filter(key => stored.has(key))).toEqual(['oldest', 'old'])
+  })
+
+  test('only a session\'s first counts start a cleanup, not the ones it writes after', async ($, on) => {
+    const now = 100 * DAY
+    const entries = Array.from({ length: 500 }, (_, at): [string, unknown] => [`other-${at}`, { ...ZERO, at: now - DAY }])
+    const { clock, stored } = engine(on, Object.fromEntries(entries), now)
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.settle()
+    stored.set('old', { ...ZERO, at: now - 40 * DAY })
+    await check($, 'rm plan.txt')
+    await endTurn($)
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
+    expect(stored.has('old')).toBe(true)
   })
 
   test('an entry removed from outside comes back at the end of the next turn, with the same counts', async ($, on) => {
