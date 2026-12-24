@@ -2538,6 +2538,8 @@ describe('rows never stand beside those of another ledger', () => {
       engine(on, [])
       const ui = await $.ui.mount(paneAt(100))
       expect((await ui.find({ key: `tab-${tab}` }))?.props.variant).toBe('primary')
+      // Not an Item screen with no item on it, which Refresh would look up in the new ledger.
+      expect(await ui.find({ key: 'back' })).toBe(undefined)
       expect((await ui.findAll({ text: OF_OLD })).map(one => one.text)).toEqual([])
       expect(await ui.findAll({ type: 'Text', text: /^Nothing|No items match|No claim has outlived/ })).toEqual([])
       if (tab === 'needs') {
@@ -2563,9 +2565,10 @@ describe('rows never stand beside those of another ledger', () => {
     store(on, heldFrom(sourceOf(cliFrom(OLD)), { screen: 'items' }))
     engine(on, seen, argv => (argv.includes('query') ? LOCKED : answer(argv)))
     await $.session.start(start)
-    expect(seen).toEqual([])
     const ui = await $.ui.mount(paneAt(100))
     expect(await ui.find({ key: 'row-X1' })).toBeDefined()
+    // The reload alone reads nothing: the rows are this ledger's.
+    expect(seen).toEqual([])
     await ui.press({ key: 'refresh' })
     expect(await ui.find({ key: 'row-X1' })).toBeDefined()
     expect((await ui.find({ key: 'refused-notice' }))?.text).toMatch(/from the read \d+[a-z]+ ago: the items/)
