@@ -166,6 +166,13 @@ async function press($: Engine, label: RegExp): Promise<void> {
   await ui.unmount()
 }
 
+/** The view is the one the new ledger's module left, untouched: where it is from and what it lists first, then all of it. */
+function staysNew(view: View): void {
+  const inShort = (one: View): unknown[] => [one.source, one.screen, one.itemId, one.query, one.items.map(each => each.id)]
+  expect(inShort(view)).toEqual(inShort(NEW_VIEW))
+  expect(view).toEqual(NEW_VIEW)
+}
+
 /** `/ledger` with these words, typed at the prompt. */
 async function typed($: Engine, args: string): Promise<void> {
   await $.command.run({ command: 'ledger', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 120 } })
@@ -181,7 +188,7 @@ describe('the option changes between two steps: the pane stays on the new ledger
     const key = (await ui.find({ type: 'Input' }))?.key ?? ''
     it.onWrite = once(written => written.query === '' && written.screen === 'search')
     await ui.input({ key, text: '' })
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
   })
 
   test('a search that is cleared with nothing between the steps loses its hits', { options: OLD }, async ($, on) => {
@@ -195,7 +202,7 @@ describe('the option changes between two steps: the pane stays on the new ledger
     const it = world(on, viewAt(OLD, { items: [row('A1')] }))
     it.onWrite = once(written => written.siblings.includes('A1'))
     await press($, /A1/)
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
     expect(it.seen).toEqual([])
   })
 
@@ -205,7 +212,7 @@ describe('the option changes between two steps: the pane stays on the new ledger
     const key = (await ui.find({ type: 'Button', text: /^Next$/ }))?.key ?? ''
     it.onRead = atRead(1)
     await ui.press({ key })
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
     expect(it.seen).toEqual([])
   })
 
@@ -216,14 +223,14 @@ describe('the option changes between two steps: the pane stays on the new ledger
     const key = (await ui.find({ type: 'Button', text: /^Last item$/ }))?.key ?? ''
     it.onRead = atRead(1)
     await ui.press({ key })
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
 
     it.onRead = undefined
     it.view = start
     it.onWrite = once(written => written.history.length === 0 && written.itemId === 'pond')
     await ui.redraw()
     await ui.press({ key })
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
     expect(it.seen).toEqual([])
   })
 
@@ -238,7 +245,7 @@ describe('the option changes between two steps: the pane stays on the new ledger
       // The lists' first step has just been written; the open item or the words are looked up after it.
       it.onWrite = once(written => written.loading)
       await ui.press({ key })
-      expect(it.view).toEqual(NEW_VIEW)
+      staysNew(it.view)
       expect(it.seen).not.toContain(verb)
     })
   }
@@ -249,9 +256,9 @@ describe('the option changes between two steps: the pane stays on the new ledger
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     it.onRead = atRead(1)
     await clock.advance(30_000)
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
     await clock.advance(30_000)
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
     expect(it.seen).toEqual([])
   })
 
@@ -269,7 +276,7 @@ describe('the option changes between two steps: the pane stays on the new ledger
       await typed($, args)
       // The command answers before the reads it started are done.
       await clock.settle()
-      expect(it.view).toEqual(NEW_VIEW)
+      staysNew(it.view)
       for (const verb of [...verbs, 'doctor', 'query']) expect(it.seen).not.toContain(verb)
     })
   }
@@ -281,7 +288,7 @@ describe('the option changes between two steps: the pane stays on the new ledger
     it.onWrite = once(written => written.itemError !== null)
     await typed($, 'nowhere')
     await clock.settle()
-    expect(it.view).toEqual(NEW_VIEW)
+    staysNew(it.view)
     expect(it.seen).not.toContain('search')
   })
 })
@@ -327,13 +334,14 @@ describe('the card and the log of one item are two reads: an ended lease counts 
   /** An older ledger's card: it says claimed whatever the lease does. */
   const claimed = { ...POND, status: 'claimed', events: log }
 
-  /** The Item screen's header and Now lines, over one card and one log. */
-  async function drawn($: Engine, on: On, item: View['item']): Promise<{ status: string; claim: string; ended: boolean }> {
+  /** The Item screen's header, the line under its title and its Now lines, over one card and one log. */
+  async function drawn($: Engine, on: On, item: View['item']): Promise<{ status: string; underTitle: boolean; claim: string; ended: boolean }> {
     world(on, viewAt(OLD, { screen: 'item', itemId: 'pond', item }))
     const ui = await $.ui.mount(PANE)
     const text = (await ui.findAll({ type: 'Text' })).map(one => one.text)
     return {
       status: text.find(one => /^[●◆] (open|claimed)$/.test(one)) ?? 'none',
+      underTitle: text.some(one => /^minted .* lease ends /.test(one)),
       claim: (text.find(one => one.startsWith('claimed by')) ?? 'none').replace(/ ended .* ago$/, ' ended'),
       ended: text.some(one => one.startsWith('lease ended;')),
     }
@@ -341,7 +349,7 @@ describe('the card and the log of one item are two reads: an ended lease counts 
 
   for (const [who, holder] of [['another holder', 'seat-d'], ['the same holder', 'seat-c']] as const) {
     test(`claimed anew by ${who}, with the log from before: the card stands`, { options: OLD }, async ($, on) => {
-      expect(await drawn($, on, { ...claimed, claim: holder, owner: holder, sourceEventIds: [19, 31] })).toEqual({ status: '◆ claimed', claim: `claimed by ${holder}`, ended: false })
+      expect(await drawn($, on, { ...claimed, claim: holder, owner: holder, sourceEventIds: [19, 31] })).toEqual({ status: '◆ claimed', underTitle: false, claim: `claimed by ${holder}`, ended: false })
     })
   }
 
@@ -349,11 +357,11 @@ describe('the card and the log of one item are two reads: an ended lease counts 
     // The pane goes by the real clock, so this lease ends an hour from it.
     const running = { ...again, payload: { ...again.payload, expires_at: new Date(Date.now() + HOUR + 60_000).toISOString() } }
     const item = { ...claimed, sourceEventIds: [19, 31], events: [running, ...log] }
-    expect(await drawn($, on, item)).toEqual({ status: '◆ claimed', claim: 'claimed by seat-c · lease ends in 61m', ended: false })
+    expect(await drawn($, on, item)).toEqual({ status: '◆ claimed', underTitle: true, claim: 'claimed by seat-c · lease ends in 61m', ended: false })
   })
 
   test('an older ledger that still says claimed, its own claim\'s lease ended: open', { options: OLD }, async ($, on) => {
-    expect(await drawn($, on, claimed)).toEqual({ status: '● open', claim: 'claimed by seat-c · lease ended', ended: true })
+    expect(await drawn($, on, claimed)).toEqual({ status: '● open', underTitle: true, claim: 'claimed by seat-c · lease ended', ended: true })
   })
 
   test('which lease ends when: the claim\'s event among the card\'s sources decides, and the card stands when it cannot be matched', () => {
