@@ -110,6 +110,28 @@ describe('Needs you lists every open ask', () => {
     await ui.unmount()
   })
 
+  test('Next at the last page and a list that then grows or shrinks: the page stays, and Prev goes back one', PANE_ONLY, async ($, on) => {
+    const it = world(on, { asks: manyAsks(20, now - DAY) })
+    await begin($, it)
+    await typed($, it, 'needs')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const first = async (): Promise<string | undefined> => (await ui.findAll({ type: 'Button', text: /Paint the/ }))[0]?.key
+    // Seven to a page: 1, 8 and 15 lead the three pages.
+    for (let press = 0; press < 5; press += 1) await ui.press({ key: 'asks-next' })
+    expect(await first()).toBe('ask-15')
+    it.asks = manyAsks(60, now - DAY)
+    await ui.press({ key: 'refresh' })
+    expect(await first()).toBe('ask-15')
+    for (let press = 0; press < 5; press += 1) await ui.press({ key: 'asks-next' })
+    expect(await first()).toBe('ask-50')
+    it.asks = manyAsks(20, now - DAY)
+    await ui.press({ key: 'refresh' })
+    expect(await first()).toBe('ask-15')
+    await ui.press({ key: 'asks-prev' })
+    expect(await first()).toBe('ask-8')
+    await ui.unmount()
+  })
+
   test('opened from another screen\'s later page, it begins with the oldest', PANE_ONLY, async ($, on) => {
     const it = world(on, { asks: manyAsks(100, now - DAY) })
     await begin($, it)

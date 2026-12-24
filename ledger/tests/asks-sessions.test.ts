@@ -73,6 +73,29 @@ describe('one session reads for all on the same ledger', () => {
     expect(count(it, 'questions')).toBe(0)
   })
 
+  test('another session is reading: what it finds is drawn within seconds, not at the next interval', async ($, on) => {
+    const it = world(on)
+    const key = await KEY()
+    put(it, key, entry(null, null, { by: 'other', until: NOW + ASK_MS - 1_000 }))
+    await begin($, it)
+    expect(await band($)).toBeUndefined()
+    await it.clock.advance(8_000)
+    put(it, key, entry(it.clock.now(), [[4, NOW - DAY]]))
+    await it.clock.advance(5_000)
+    expect(await band($)).toBe('? 1 open ask, waiting 1d')
+    expect(count(it, 'questions')).toBe(0)
+  })
+
+  test('a reading that falls due just after this session looked is replaced then, not an interval later', async ($, on) => {
+    const it = world(on, { asks: [OLD_ASK] })
+    put(it, await KEY(), entry(NOW - ASK_MS + 3_000, []))
+    await begin($, it)
+    await it.clock.advance(2_999)
+    expect(count(it, 'questions')).toBe(0)
+    await it.clock.advance(1)
+    expect(count(it, 'questions')).toBe(1)
+  })
+
   test('waiting for others does not gather looks at the store', async ($, on) => {
     const it = world(on)
     const key = await KEY()
