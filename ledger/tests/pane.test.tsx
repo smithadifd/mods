@@ -2,10 +2,26 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { MockClock, TestBody } from 'claude-code/testing'
 
 import type { View } from '../types'
-import { READ_VERBS, cliFrom, parseCard, parseEvents } from '../hooks/cli'
+import { READ_VERBS, cliFrom, parseCard, parseDecisions, parseDoctor, parseEvents, parseHits, parseItems, sourceOf } from '../hooks/cli'
 import { draw } from '../hooks/screens'
 import { LEDGER_0_1_18_TICKET_EXPORT_STDOUT } from './ledger-0.1.18-ticket-export'
 import { LEDGER_0_1_20_DOCUMENTS_EXPORT_ITEM_STDOUT } from './ledger-0.1.20-documents'
+import {
+  LEDGER_0_7_0_CARD_HEDGE_STDOUT,
+  LEDGER_0_7_0_CARD_NONE_STDOUT,
+  LEDGER_0_7_0_CARD_POND_STDOUT,
+  LEDGER_0_7_0_DECISIONS_STDOUT,
+  LEDGER_0_7_0_DOCTOR_STDOUT,
+  LEDGER_0_7_0_EXPORT_POND_STDOUT,
+  LEDGER_0_7_0_MISSING_DECISIONS_STDOUT,
+  LEDGER_0_7_0_MISSING_DOCTOR_STDOUT,
+  LEDGER_0_7_0_MISSING_QUERY_STDOUT,
+  LEDGER_0_7_0_MISSING_READY_STDOUT,
+  LEDGER_0_7_0_QUERY_STDOUT,
+  LEDGER_0_7_0_READY_STDOUT,
+  LEDGER_0_7_0_SEARCH_STDOUT,
+  LEDGER_0_7_0_VERIFY_STDOUT,
+} from './ledger-0.7.0'
 import type { Act, Ui } from '../hooks/screens'
 
 const PANE = {
@@ -134,7 +150,7 @@ function command(args: string) {
 }
 
 /** The engine beneath the plugin: a clock, a command registry, a pane, a session, and a ledger that answers. */
-function engine(on: On, seen: string[][], reply: (argv: readonly string[]) => Ran = answer, copies: string[] = []): MockClock {
+function engine(on: On, seen: string[][], reply: (argv: readonly string[]) => Ran | Promise<Ran> = answer, copies: string[] = []): MockClock {
   const clock = mock.clock(on)
   on('command.register', () => ({ value: { command: 'ledger' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -143,9 +159,9 @@ function engine(on: On, seen: string[][], reply: (argv: readonly string[]) => Ra
     return { value: { isCopied: true } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     seen.push([...e.argv])
-    return { value: reply(e.argv) }
+    return { value: await reply(e.argv) }
   })
   return clock
 }
@@ -339,7 +355,7 @@ describe('the ledger pane', () => {
   })
 
   test('a missing database shows the quick start, not an error', async ($, on) => {
-    engine(on, [], argv => (argv.includes('doctor') ? refused('refused', 'database does not exist: /db/home.db') : answer(argv)))
+    engine(on, [], () => refused('refused', 'database does not exist: /db/home.db'))
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await $.command.run(command(''))
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -352,7 +368,7 @@ describe('the ledger pane', () => {
 
   test('a database that disappears after a read shows the quick start alone, not stale rows', async ($, on) => {
     let gone = false
-    engine(on, [], argv => (gone && argv.includes('doctor') ? refused('refused', 'database does not exist: /db/home.db') : answer(argv)))
+    engine(on, [], argv => (gone ? refused('refused', 'database does not exist: /db/home.db') : answer(argv)))
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await $.command.run(command('items'))
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -897,6 +913,10 @@ describe('the item screen: strip, Now and the timeline', () => {
       loading: false,
       error: null,
       loadedAt: null,
+      refused: [],
+      readAt: {},
+      source: null,
+      isSameRefresh: false,
       doctor: null,
       items: [],
       ready: [],
@@ -1109,6 +1129,35 @@ describe('the item screen: strip, Now and the timeline', () => {
     const ui = await $.ui.mount(paneAt(100, 500, 5))
     await ui.press({ key: 'refresh' })
     expect((await ui.findAll({ type: 'Button' })).filter(one => (one.key ?? '').startsWith('event-row-')).length).toBe(7)
+    await ui.unmount()
+  })
+})
+
+describe('the item header and an ended lease', () => {
+  for (const surface of ['terminal', 'desktop'] as const) {
+    test(`a card that still reads claimed after its lease ended is open in the header, on ${surface}`, async ($, on) => {
+      await openL1($, on, loopReply(loopLog([], FAR_PAST)))
+      const ui = await $.ui.mount({ ...paneAt(100), surface })
+      await ui.press({ key: 'refresh' })
+      expect(LOOP_CARD.status).toBe('claimed')
+      const header = await ui.find({ key: 'header' })
+      expect(header?.text).toContain('● open')
+      expect(header?.text).not.toContain('claimed')
+      // The claim itself is still told, with its lease.
+      expect((await ui.find({ key: 'claim' }))?.text).toMatch(/lease ended/)
+      await ui.unmount()
+    })
+  }
+
+  test('while the lease runs, and when the events could not be read, the header keeps the card\'s claimed', async ($, on) => {
+    let log = loopLog([], FAR_FUTURE)
+    await openL1($, on, argv => loopReply(log)(argv))
+    const ui = await $.ui.mount(paneAt(100))
+    await ui.press({ key: 'refresh' })
+    expect((await ui.find({ key: 'header' }))?.text).toContain('◆ claimed')
+    log = refused('moving', 'the ledger moved while reading')
+    await ui.press({ key: 'refresh' })
+    expect((await ui.find({ key: 'header' }))?.text).toContain('◆ claimed')
     await ui.unmount()
   })
 })
@@ -1334,7 +1383,7 @@ describe('the item screen: stale and failed reads', () => {
 
 describe('a view stored by an earlier version', () => {
   const stored = {
-    screen: 'item', isOpen: true, loading: false, error: null, loadedAt: null, doctor: null,
+    screen: 'item', isOpen: true, loading: false, error: null, loadedAt: null, refused: [], readAt: {}, source: sourceOf(cliFrom({})), isSameRefresh: false, doctor: null,
     items: [], ready: [], decisions: [], typeFilter: 'all', statusFilter: 'all', standingFilter: 'all',
     page: 0, itemId: 'L1', item: null, itemLoading: false, itemError: null, itemReadAt: null,
     siblings: [], history: [], timelineOrder: 'newest', timelineKind: 'all', openEvents: [],
@@ -1358,17 +1407,19 @@ describe('a view stored by an earlier version', () => {
   }
 
   test('a value kept under the current tag is resumed on its item screen', async ($, on) => {
-    const ui = await openWith('view-4', $, on)
+    const ui = await openWith('view-6', $, on)
     expect(await ui.find({ key: 'strip-now' })).toBeDefined()
     await ui.unmount()
   })
 
-  test('a value kept under the earlier view-3 tag is declined: the pane opens on its default view', async ($, on) => {
-    const ui = await openWith('view-3', $, on)
-    expect(await ui.find({ key: 'strip-now' })).toBe(undefined)
-    expect(await ui.find({ key: 'tile-ready' })).toBeDefined()
-    await ui.unmount()
-  })
+  for (const tag of ['view-4', 'view-5']) {
+    test(`a value kept under the earlier ${tag} tag is declined: the pane opens on its default view`, async ($, on) => {
+      const ui = await openWith(tag, $, on)
+      expect(await ui.find({ key: 'strip-now' })).toBe(undefined)
+      expect(await ui.find({ key: 'tile-ready' })).toBeDefined()
+      await ui.unmount()
+    })
+  }
 })
 
 const SESSION_LOG = {
@@ -2083,6 +2134,10 @@ describe('Home: the search index as information, and the claims that need lettin
       loading: false,
       error: null,
       loadedAt: null,
+      refused: [],
+      readAt: {},
+      source: null,
+      isSameRefresh: false,
       doctor,
       items: [],
       ready: [],
@@ -2193,6 +2248,546 @@ describe('Home: the search index as information, and the claims that need lettin
       expect((READ_VERBS as readonly string[]).includes(argv[2] ?? '')).toBe(true)
       for (const write of ['new', 'note', 'state', 'claim', 'elect', 'append', 'restore', 'index']) expect(argv).not.toContain(write)
     }
+    await ui.unmount()
+  })
+})
+
+type Verb = (typeof READ_VERBS)[number]
+
+/** A pane opened on `args`, over a ledger in which `reply` answers first and `answer` the rest. */
+async function openOver($: Parameters<TestBody>[0], on: On, args: string, reply: (verb: Verb) => Ran | Promise<Ran> | undefined, columns = 100, surface: 'terminal' | 'desktop' = 'terminal') {
+  engine(on, [], argv => {
+    const verb = argv.find(word => (READ_VERBS as readonly string[]).includes(word)) as Verb
+    return reply(verb) ?? answer(argv)
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(command(args))
+  const ui = await $.ui.mount({ ...paneAt(columns), surface })
+  await ui.press({ key: 'refresh' })
+  return ui
+}
+
+describe('a read the ledger refuses never empties a list another read filled', () => {
+  const LOCKED = refused('refused', 'database is locked')
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    test(`doctor refused from the first open: Needs you keeps its lists and a notice says what is not shown, on ${surface}`, async ($, on) => {
+      const ui = await openOver($, on, 'needs', verb => (verb === 'doctor' ? LOCKED : undefined), 100, surface)
+      expect((await ui.findAll({ type: 'Button', text: /title of/ })).map(one => one.key)).toEqual(['decision-D1', 'decision-D2', 'blocked-B2', 'claimed-E4'])
+      const notice = await ui.find({ key: 'refused-notice' })
+      expect(notice?.text).toContain('could not read doctor: database is locked')
+      expect(notice?.text).toContain('not shown: the database line, the search index, the expired and stale claims')
+      expect((await ui.find({ type: 'Text', text: /^could not read doctor/ }))?.props.color).toBe('error')
+      // With no word from doctor the pane does not say that no lease has ended.
+      expect(await ui.find({ type: 'Text', text: /No claim has outlived/ })).toBe(undefined)
+      expect((await ui.find({ type: 'Text', text: /^Not known: doctor/ }))?.text).toBe('Not known: doctor could not be read. A claim above may have ended.')
+      // Home draws the items too.
+      await ui.press({ key: 'tab-home' })
+      expect((await ui.find({ key: 'tile-ready' }))?.text).toBe('1 ready')
+      expect((await ui.find({ key: 'tile-decisions' }))?.text).toBe('2 open decisions')
+      await ui.unmount()
+    })
+  }
+
+  // The list each read fills, by a row of it, and the screen that draws the row.
+  const ROWS = { query: ['items', 'row-A1'], ready: ['ready', 'row-A1'], decisions: ['decisions', 'decision-row-21587'], doctor: ['needs', 'expired-Z9'] } as const
+  const EXPIRED = ok({ path: '/db/home.db', schema_version: 9, search: { status: 'current', new_events: 0 }, expired_claims: { status: 'ok', items: [{ item_id: 'Z9', holder: 'seat-9', expires_at: '2026-11-05T00:00:00Z' }] } })
+  for (const broken of ['doctor', 'query', 'ready', 'decisions'] as const) {
+    for (const [how, bad] of [
+      ['refused', LOCKED],
+      ['answered with no output', { ...LOCKED, stdout: '' }],
+      ['answered in another shape', ok(broken === 'doctor' ? ['x'] : { items: 'x', decisions: 7 })],
+      ['answered with nothing in it', ok(null)],
+    ] as const) {
+      test(`${broken} ${how} after a good read: every list stands, with a notice that names ${broken}`, async ($, on) => {
+        let isBroken = false
+        const ui = await openOver($, on, '', verb => (isBroken && verb === broken ? bad : verb === 'doctor' ? EXPIRED : undefined))
+        expect(await ui.find({ key: 'refused-notice' })).toBe(undefined)
+        isBroken = true
+        await ui.press({ key: 'refresh' })
+        const notice = await ui.find({ key: 'refused-notice' })
+        expect(notice?.text).toContain(`could not read ${broken}: `)
+        expect(notice?.text).toMatch(/from the read (just now|\d+m ago): the /)
+        for (const [screen, key] of Object.values(ROWS)) {
+          await $.command.run(command(screen))
+          expect(await ui.find({ key })).toBeDefined()
+        }
+        // The next good read takes the notice away.
+        isBroken = false
+        await ui.press({ key: 'refresh' })
+        expect(await ui.find({ key: 'refused-notice' })).toBe(undefined)
+        await ui.unmount()
+      })
+    }
+  }
+
+  test('a read that found no rows is an answer: the list empties and there is no notice', async ($, on) => {
+    let isEmpty = false
+    const ui = await openOver($, on, 'decisions', verb => (isEmpty && verb === 'decisions' ? refused('empty', 'no matching rows') : undefined))
+    expect(await ui.find({ key: 'decision-row-21587' })).toBeDefined()
+    isEmpty = true
+    await ui.press({ key: 'refresh' })
+    expect(await ui.find({ key: 'decision-row-21587' })).toBe(undefined)
+    expect((await ui.find({ type: 'Text', text: /^No decision records yet/ }))?.text).toBe('No decision records yet.')
+    expect(await ui.find({ key: 'refused-notice' })).toBe(undefined)
+    await ui.unmount()
+  })
+
+  test('doctor refused over a missing file while the lists answer is a notice, not the quick start', async ($, on) => {
+    const ui = await openOver($, on, 'items', verb => (verb === 'doctor' ? refused('refused', 'no such file: search.db') : undefined))
+    expect(await ui.find({ type: 'Text', text: /No ledger database yet/ })).toBe(undefined)
+    expect((await ui.find({ key: 'refused-notice' }))?.text).toContain('could not read doctor: no such file: search.db')
+    expect(await ui.find({ key: 'row-A1' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('query refused from the first open: no screen says there is nothing', async ($, on) => {
+    const ui = await openOver($, on, 'needs', verb => (verb === 'query' ? LOCKED : undefined))
+    expect(await ui.findAll({ type: 'Text', text: /^Nothing/ })).toEqual([])
+    expect((await ui.findAll({ type: 'Text', text: /^Not known: the items could not be read\.$/ })).length).toBe(3)
+    await ui.press({ key: 'tab-seats' })
+    expect(await ui.findAll({ type: 'Text', text: /^Nothing/ })).toEqual([])
+    await ui.press({ key: 'tab-items' })
+    expect(await ui.find({ type: 'Text', text: /No items match/ })).toBe(undefined)
+    await ui.press({ key: 'tab-home' })
+    expect((await ui.find({ key: 'tile-claimed' }))?.text).toBe('– claimed')
+    // Nor that no item was touched for thirty days.
+    expect(await ui.find({ type: 'Text', text: /^peak / })).toBe(undefined)
+    expect(await ui.find({ type: 'Text', text: /no items yet/ })).toBe(undefined)
+    await ui.unmount()
+  })
+
+  test('all four refused for one reason: one line names them, and Home draws no page of zeros', async ($, on) => {
+    const ui = await openOver($, on, '', () => LOCKED)
+    expect((await ui.findAll({ type: 'Text', text: /^could not read/ })).map(one => one.text)).toEqual(['could not read doctor, query, ready, decisions: database is locked'])
+    expect(await ui.find({ key: 'tile-ready' })).toBe(undefined)
+    await ui.unmount()
+  })
+
+  test('doctor answering that it could not read the leases is not "no claim has ended"', async ($, on) => {
+    const doctor = ok({ path: '/db/home.db', schema_version: 9, search: { status: 'current' }, expired_claims: { status: 'unknown', items: [], reason: 'OperationalError: no such table: v_leases' } })
+    const ui = await openOver($, on, 'needs', verb => (verb === 'doctor' ? doctor : undefined))
+    expect(await ui.find({ type: 'Text', text: /No claim has outlived/ })).toBe(undefined)
+    expect((await ui.find({ type: 'Text', text: /^Not known: OperationalError/ }))?.text).toContain('no such table: v_leases')
+    await ui.press({ key: 'tab-home' })
+    expect((await ui.find({ key: 'expired-unread' }))?.text).toContain('Expired claims not known: OperationalError')
+    await ui.unmount()
+  })
+})
+
+describe('claimed names one set on every screen: the claims still held, never one whose lease has ended', () => {
+  // As a ledger before 0.7.0 answers: `query` calls all forty claimed, and only doctor lists K1 to K3 as expired.
+  const claims = Array.from({ length: 40 }, (_, i) => row(`K${i + 1}`, 'ticket', 'claimed', '2026-11-05T09:00:00Z', '2026-11-05T09:00:00Z', `seat-${(i % 2) + 1}`))
+  const ended = ['K1', 'K2', 'K3'].map(item_id => ({ item_id, holder: 'seat-1', expires_at: '2026-11-05T10:00:00Z' }))
+  const older = (verb: Verb): Ran | undefined => {
+    if (verb === 'query') return ok({ items: claims, limit: 5000, truncated: false })
+    if (verb === 'doctor') return ok({ path: '/db/home.db', schema_version: 9, search: { status: 'current' }, expired_claims: { status: 'ok', items: ended } })
+    return undefined
+  }
+
+  test('the Claimed block, its "and N more in Items" and the list that opens count the 37 held claims, not the 3 ended ones', async ($, on) => {
+    const ui = await openOver($, on, 'needs', older)
+    const drawn = (await ui.findAll({ type: 'Button', text: /title of K/ })).length
+    const more = await ui.find({ key: 'claimed-more' })
+    const left = Number(/^and (\d+) more in Items$/.exec(more?.text ?? '')?.[1])
+    expect(drawn + left).toBe(37)
+    expect((await ui.findAll({ type: 'Button', text: /lease ended/ })).map(one => one.key)).toEqual(['expired-K1', 'expired-K2', 'expired-K3'])
+
+    await ui.press({ key: 'claimed-more' })
+    expect((await ui.find({ key: 'status' }))?.props.value).toBe('claimed')
+    expect((await ui.find({ type: 'Text', text: /^\d+ items/ }))?.text).toMatch(/^37 items/)
+    // An ended claim is not lost: it reads open, as ledger 0.7.0 reports it.
+    await ui.select({ key: 'status', value: 'open' })
+    expect((await ui.findAll({ type: 'Button', text: /title of K/ })).map(one => one.key)).toEqual(['row-K1', 'row-K2', 'row-K3'])
+    await ui.unmount()
+  })
+
+  test('Home\'s claimed tile and By seat count the same 37', async ($, on) => {
+    const ui = await openOver($, on, '', older)
+    expect((await ui.find({ key: 'tile-claimed' }))?.text).toBe('37 claimed')
+    await ui.press({ key: 'tab-seats' })
+    expect((await ui.find({ type: 'Text', text: /claimed items/ }))?.text).toBe('37 claimed items · 2 seats')
+    await ui.unmount()
+  })
+
+  /** What each screen counts as claimed: Home's tile, the Claimed block with its remainder, Items under the filter, By seat. */
+  async function counts(ui: Awaited<ReturnType<typeof openOver>>): Promise<number[]> {
+    const first = async (query: { type?: string; key?: string; text?: RegExp }): Promise<number> => Number(/\d+/.exec((await ui.find(query))?.text ?? '')?.[0] ?? 0)
+    await ui.press({ key: 'tab-home' })
+    const tile = await first({ key: 'tile-claimed' })
+    await ui.press({ key: 'tab-needs' })
+    const block = (await ui.findAll({ type: 'Button', text: /title of K/ })).length + (await first({ key: 'claimed-more' }))
+    await ui.press({ key: 'tab-items' })
+    await ui.select({ key: 'status', value: 'claimed' })
+    const list = await first({ type: 'Text', text: /^\d+ items?/ })
+    await ui.press({ key: 'tab-seats' })
+    const seats = await first({ type: 'Text', text: /claimed items?/ })
+    return [tile, block, list, seats]
+  }
+
+  test('a claim made since doctor last answered shows as claimed on every screen: its old word about the lease is not used', async ($, on) => {
+    let isLater = false
+    const ui = await openOver($, on, '', verb => {
+      if (!isLater) return older(verb)
+      // K1 to K3 are claimed again, by another seat, and doctor is refused.
+      if (verb === 'doctor') return refused('refused', 'database is locked')
+      return verb === 'query' ? ok({ items: claims.map(one => (['K1', 'K2', 'K3'].includes(String(one.item_id)) ? { ...one, claim: 'seat-9' } : one)), limit: 5000, truncated: false }) : undefined
+    })
+    expect(await counts(ui)).toEqual([37, 37, 37, 37])
+    isLater = true
+    await ui.press({ key: 'refresh' })
+    expect(await counts(ui)).toEqual([40, 40, 40, 40])
+    expect((await ui.findAll({ type: 'Button', text: /K[123] / })).filter(one => one.key?.startsWith('seat-2-')).map(one => one.key)).toEqual(['seat-2-K1', 'seat-2-K2', 'seat-2-K3'])
+    await ui.press({ key: 'tab-home' })
+    expect((await ui.find({ key: 'claim-K1' }))?.text).toContain('seat-9')
+    // Doctor's lines stay, under a notice that they are from an earlier read.
+    expect((await ui.find({ key: 'refused-notice' }))?.text).toMatch(/from the read (just now|\d+m ago): .*the expired and stale claims/)
+    // Both answer again: the ended claims read open again.
+    isLater = false
+    await ui.press({ key: 'refresh' })
+    expect(await counts(ui)).toEqual([37, 37, 37, 37])
+    await ui.unmount()
+  })
+
+  test('doctor read anew over an older item list does not change it either, and two refusals leave what one refresh read', async ($, on) => {
+    let refusing: Verb[] = []
+    const ui = await openOver($, on, '', verb => (refusing.includes(verb) ? refused('refused', 'database is locked') : older(verb)))
+    refusing = ['doctor', 'query']
+    await ui.press({ key: 'refresh' })
+    expect(await counts(ui)).toEqual([37, 37, 37, 37])
+    refusing = ['query']
+    await ui.press({ key: 'refresh' })
+    expect(await counts(ui)).toEqual([40, 40, 40, 40])
+    await ui.unmount()
+  })
+})
+
+describe('rows never stand beside those of another ledger', () => {
+  const LOCKED = refused('refused', 'database is locked')
+  const VIEW = { plugin: 'ledger', key: 'view' } as const
+  const OLD = { db: '/db/old.db' }
+  const NEW = { db: '/db/new.db' }
+  const VERB_SCREENS = ['', 'needs', 'items', 'seats', 'decisions'] as const
+  const oldItems = ['X1', 'X2'].map(id => row(id, 'chore', 'claimed', '2026-11-05T10:00:00Z', '2026-11-05T10:00:00Z', 'seat-old'))
+  const LONG_AGO = '2026-11-05T12:00:00.000Z'
+
+  /** What a pane over the old ledger held when its Database option was changed, an item open and a search made. */
+  function heldFrom(source: string, over: Partial<View> = {}): View {
+    return {
+      screen: 'home', isOpen: true, loading: false, error: null, loadedAt: LONG_AGO, refused: [],
+      readAt: { doctor: LONG_AGO, query: LONG_AGO, ready: LONG_AGO, decisions: LONG_AGO }, source, isSameRefresh: true,
+      doctor: parseDoctor({ path: '/db/old.db', schema_version: 7, search: { status: 'current' }, expired_claims: { status: 'ok', items: [{ item_id: 'X9', holder: 'seat-old', expires_at: '2026-11-05T00:00:00Z' }] } }),
+      items: parseItems({ items: oldItems }), ready: ['X1'],
+      decisions: parseDecisions({ decisions: [{ ...DECISIONS.decisions[0]!, decision_event_id: 7, item_id: 'X1', effect: 'an old effect' }] }),
+      typeFilter: 'chore', statusFilter: 'all', standingFilter: 'all', page: 0, itemId: 'X1',
+      item: parseCard({ ...CARD, item_id: 'X1', title: 'title of X1' }),
+      itemLoading: false, itemError: null, itemReadAt: LONG_AGO, siblings: ['X1', 'X2'], history: ['X2'], timelineOrder: 'newest', timelineKind: 'all',
+      openEvents: [], openSpecs: [], expanded: 7, query: 'old words',
+      hits: parseHits({ cards: [{ id: 'X1', item_id: 'X1', doc_type: 'item', title: 'title of X1', snippet: '', date: LONG_AGO, score: 1 }] }),
+      searched: 'old words', verify: { ok: true, events: 99, message: 'ok, 99 events', at: LONG_AGO }, verifying: false, ...over,
+    }
+  }
+
+  /** The engine's store, holding `held` until the plugin writes; `put` replaces what it holds, as another copy of the module would. */
+  function store(on: On, held: View): { put: (value: View) => void; written: View[] } {
+    let over: View | null = held
+    const written: View[] = []
+    on('state.get', VIEW, async (_, e, next) => {
+      const real = await next(e)
+      return over === null ? real : ({ value: { value: { shape: 'view-6', value: over }, version: real.value?.version ?? 0 } } as never)
+    })
+    on('state.set', VIEW, async (_, e, next) => {
+      written.push((e.value as unknown as { value: View }).value)
+      const set = await next(e)
+      over = null
+      return set
+    })
+    return { put: value => { over = value }, written }
+  }
+
+  /** Waits for `isDone`, and fails by name when it never comes. */
+  async function until(what: string, isDone: () => boolean): Promise<void> {
+    for (let turn = 0; turn < 20_000; turn += 1) {
+      if (isDone()) return
+      await Promise.resolve()
+    }
+    throw new Error(`never happened: ${what}`)
+  }
+
+  const start = { cwd: '/', surface: 'terminal', isInteractive: true } as const
+  const OF_OLD = /X1|X2|X9|old\.db|old effect|99 events/
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    for (const broken of ['doctor', 'query', 'ready', 'decisions'] as const) {
+      test(`the Database option changed and ${broken} refused: no row of the old ledger on any screen, on ${surface}`, { options: NEW }, async ($, on) => {
+        store(on, heldFrom(sourceOf(cliFrom(OLD))))
+        engine(on, [], argv => (argv.includes(broken) ? LOCKED : answer(argv)))
+        // The pane was open: the reloaded module reads the new ledger without being asked.
+        await $.session.start(start)
+        const ui = await $.ui.mount({ ...paneAt(100), surface })
+        const notice = await ui.find({ key: 'refused-notice' })
+        expect(notice?.text).toContain(`could not read ${broken}: database is locked`)
+        expect(notice?.text).toContain('not shown: the ')
+        expect(notice?.text).not.toContain('from the read')
+        for (const screen of VERB_SCREENS) {
+          await $.command.run(command(screen))
+          expect((await ui.findAll({ text: OF_OLD })).map(one => one.text)).toEqual([])
+        }
+        // What did answer is drawn, the kept type filter not hiding it.
+        await $.command.run(command(broken === 'query' ? 'decisions' : 'items'))
+        expect(await ui.find({ key: broken === 'query' ? 'decision-row-21587' : 'row-A1' })).toBeDefined()
+        await ui.unmount()
+      })
+    }
+  }
+
+  for (const [name, over, tab] of [['the open item', { screen: 'item' }, 'items'], ['the search hits', { screen: 'search' }, 'search'], ['the lists', { screen: 'needs' }, 'needs']] as const) {
+    test(`before the new ledger is read, ${name} of the old one are gone, and nothing is said to be empty`, { options: NEW }, async ($, on) => {
+      store(on, heldFrom(sourceOf(cliFrom(OLD)), over))
+      engine(on, [])
+      const ui = await $.ui.mount(paneAt(100))
+      expect((await ui.find({ key: `tab-${tab}` }))?.props.variant).toBe('primary')
+      // Not an Item screen with no item on it, which Refresh would look up in the new ledger.
+      expect(await ui.find({ key: 'back' })).toBe(undefined)
+      expect((await ui.findAll({ text: OF_OLD })).map(one => one.text)).toEqual([])
+      expect(await ui.findAll({ type: 'Text', text: /^Nothing|No items match|No claim has outlived/ })).toEqual([])
+      if (tab === 'needs') {
+        expect((await ui.findAll({ type: 'Text', text: /^Not known: the items have not been read yet\.$/ })).length).toBe(3)
+        expect((await ui.find({ type: 'Text', text: /^Not known: doctor/ }))?.text).toContain('doctor has not been read yet')
+      }
+      await ui.unmount()
+    })
+  }
+
+  test('a changed command or folder is another ledger too', { options: { ...OLD, folder: '/elsewhere' } }, async ($, on) => {
+    store(on, heldFrom(sourceOf(cliFrom(OLD)), { screen: 'items' }))
+    engine(on, [])
+    const ui = await $.ui.mount(paneAt(100))
+    expect(await ui.find({ key: 'row-X1' })).toBe(undefined)
+    await ui.unmount()
+    const sources = [{}, OLD, NEW, { command: 'python3 -m ledger' }, { folder: '/elsewhere' }].map(options => sourceOf(cliFrom(options)))
+    expect(new Set(sources).size).toBe(5)
+  })
+
+  test('the same ledger after a reload: its rows stay, and one refused read leaves the old rows with their age', { options: OLD }, async ($, on) => {
+    const seen: string[][] = []
+    store(on, heldFrom(sourceOf(cliFrom(OLD)), { screen: 'items' }))
+    engine(on, seen, argv => (argv.includes('query') ? LOCKED : answer(argv)))
+    await $.session.start(start)
+    const ui = await $.ui.mount(paneAt(100))
+    expect(await ui.find({ key: 'row-X1' })).toBeDefined()
+    // The reload alone reads nothing: the rows are this ledger's.
+    expect(seen).toEqual([])
+    await ui.press({ key: 'refresh' })
+    expect(await ui.find({ key: 'row-X1' })).toBeDefined()
+    expect((await ui.find({ key: 'refused-notice' }))?.text).toMatch(/from the read \d+[a-z]+ ago: the items/)
+    await ui.unmount()
+  })
+
+  // One read of each kind, begun on the old ledger and answered only after the pane has gone over to the new one.
+  for (const [name, press, held, slow] of [
+    ['a refresh', 'refresh', { screen: 'items' }, 'query'],
+    ['an item', 'row-A1', { screen: 'items', items: parseItems({ items: ITEMS }), typeFilter: 'all' }, 'card'],
+    ['an item that is not there', 'row-X1', { screen: 'items' }, 'card'],
+    ['a verify', 'verify', { screen: 'home' }, 'verify'],
+    ['a search', null, { screen: 'search' }, 'search'],
+  ] as const) {
+    test(`${name} begun on the old ledger does not land after the switch`, { options: OLD }, async ($, on) => {
+      let release = (): void => undefined
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let began = (): void => undefined
+      const beginning = new Promise<void>(resolve => { began = resolve })
+      const seen: string[][] = []
+      const kept = store(on, heldFrom(sourceOf(cliFrom(OLD)), held as Partial<View>))
+      engine(on, seen, async argv => {
+        if (argv.includes(slow)) {
+          began()
+          await gate
+        }
+        return answer(argv)
+      })
+      const ui = await $.ui.mount(paneAt(100))
+      const pressed: Promise<unknown> = press === null ? ui.input({ key: 'query', text: 'train' }) : ui.press({ key: press })
+      await beginning
+      const fresh = heldFrom(sourceOf(cliFrom(NEW)), { items: [], hits: [], item: null, itemId: null, verify: null, searched: null })
+      kept.put(fresh)
+      const before = kept.written.length
+      release()
+      await pressed
+      for (const value of kept.written.slice(before)) expect(value).toEqual(fresh)
+      // Nor does the item it did not find become a search, which would take the view back to the old ledger.
+      if (slow !== 'search') expect(seen.filter(argv => argv.includes('search'))).toEqual([])
+      await ui.unmount()
+    })
+  }
+
+  test('a word that names no item is not searched for on the old ledger once the pane has left it', { options: OLD }, async ($, on) => {
+    let release = (): void => undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const seen: string[][] = []
+    const kept = store(on, heldFrom(sourceOf(cliFrom(OLD))))
+    engine(on, seen, async argv => {
+      if (argv.includes('card')) await gate
+      return answer(argv)
+    })
+    await $.session.start(start)
+    const ran = $.command.run(command('nowhere'))
+    await until('the card is asked for', () => seen.some(argv => argv.includes('card')))
+    kept.put(heldFrom(sourceOf(cliFrom(NEW))))
+    release()
+    await ran
+    const ui = await $.ui.mount(paneAt(100))
+    await ui.press({ key: 'tab-items' })
+    expect(seen.filter(argv => argv.includes('search'))).toEqual([])
+    await ui.unmount()
+  })
+
+  for (const broken of ['doctor', 'query', 'ready', 'decisions'] as const) {
+    test(`a database that went away and one made anew at its path, with ${broken} refused: nothing of the first is left`, async ($, on) => {
+      const MISSING = refused('missing_db', 'database does not exist: /db/home.db')
+      let state: 'first' | 'gone' | 'anew' = 'first'
+      const first: Partial<Record<Verb, Ran>> = {
+        doctor: ok({ path: '/db/old.db', schema_version: 7, search: { status: 'current' }, expired_claims: { status: 'ok', items: [{ item_id: 'X9', holder: 'seat-old', expires_at: '2026-11-05T00:00:00Z' }] } }),
+        query: ok({ items: oldItems }),
+        ready: ok({ items: [oldItems[0]] }),
+        decisions: ok({ decisions: [{ ...DECISIONS.decisions[0]!, decision_event_id: 7, item_id: 'X1', effect: 'an old effect' }] }),
+      }
+      const ui = await openOver($, on, 'items', verb => (state === 'first' ? first[verb] : state === 'gone' ? MISSING : verb === broken ? LOCKED : undefined))
+      expect(await ui.find({ key: 'row-X1' })).toBeDefined()
+      state = 'gone'
+      await ui.press({ key: 'refresh' })
+      expect((await ui.find({ type: 'Text', text: /No ledger database yet/ }))?.text).toBe('No ledger database yet')
+      expect((await ui.findAll({ text: OF_OLD })).map(one => one.text)).toEqual([])
+      state = 'anew'
+      await ui.press({ key: 'refresh' })
+      const notice = await ui.find({ key: 'refused-notice' })
+      expect(notice?.text).toContain('not shown: the ')
+      expect(notice?.text).not.toContain('from the read')
+      for (const screen of VERB_SCREENS) {
+        await $.command.run(command(screen))
+        expect((await ui.findAll({ text: OF_OLD })).map(one => one.text)).toEqual([])
+      }
+      await ui.unmount()
+    })
+  }
+
+  test('a search that finds the database gone drops the rows as well', async ($, on) => {
+    let isGone = false
+    const ui = await openOver($, on, 'items', verb => (isGone && verb === 'search' ? refused('missing_db', 'database does not exist: /db/home.db') : isGone && verb === 'query' ? LOCKED : undefined))
+    expect(await ui.find({ key: 'row-A1' })).toBeDefined()
+    isGone = true
+    await ui.press({ key: 'tab-search' })
+    await ui.input({ key: 'query', text: 'train' })
+    expect(await ui.find({ type: 'Text', text: /No ledger database yet/ })).toBeDefined()
+    // The next reads find a database there again, and one of them is refused.
+    await $.command.run(command('items'))
+    expect(await ui.find({ key: 'row-A1' })).toBe(undefined)
+    expect((await ui.find({ key: 'refused-notice' }))?.text).toContain('not shown: the items')
+    await ui.unmount()
+  })
+
+  for (const [name, slow, held] of [['an item', 'card', { screen: 'item', itemId: 'A1', item: null }], ['a search', 'search', { screen: 'search' }]] as const) {
+    test(`${name} answered by a database that has gone since does not land over the quick start`, async ($, on) => {
+      let release = (): void => undefined
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const kept = store(on, heldFrom(sourceOf(cliFrom({})), held as Partial<View>))
+      const seen: string[][] = []
+      engine(on, seen, async argv => {
+        if (argv.includes(slow)) await gate
+        // The lists wait until the slower read has begun, so it is in flight when they find the database gone.
+        await until(`${slow} is asked for`, () => seen.some(one => one.includes(slow)))
+        return argv.includes(slow) || argv.includes('export-item') ? answer(argv) : refused('missing_db', 'database does not exist: /db/home.db')
+      })
+      const ui = await $.ui.mount(paneAt(100))
+      const pressed = ui.press({ key: 'refresh' })
+      await until('the quick start is drawn', () => kept.written.some(one => one.error !== null))
+      release()
+      await pressed
+      const last = kept.written[kept.written.length - 1]!
+      expect([last.error, last.item, last.hits, last.loading, last.itemLoading]).toEqual(['no database: database does not exist: /db/home.db', null, [], false, false])
+      await ui.unmount()
+    })
+  }
+})
+
+describe('the pane over captured ledger 0.7.0 answers', () => {
+  const printed = (stdout: string): Ran => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
+  function captured(argv: readonly string[]): Ran {
+    switch (argv.find(word => (READ_VERBS as readonly string[]).includes(word))) {
+      case 'doctor':
+        return printed(LEDGER_0_7_0_DOCTOR_STDOUT)
+      case 'query':
+        return printed(LEDGER_0_7_0_QUERY_STDOUT)
+      case 'ready':
+        return printed(LEDGER_0_7_0_READY_STDOUT)
+      case 'decisions':
+        return printed(LEDGER_0_7_0_DECISIONS_STDOUT)
+      case 'card':
+        return printed(argv.includes('pond') ? LEDGER_0_7_0_CARD_POND_STDOUT : argv.includes('hedge') ? LEDGER_0_7_0_CARD_HEDGE_STDOUT : LEDGER_0_7_0_CARD_NONE_STDOUT)
+      case 'export-item':
+        return printed(argv.includes('pond') ? LEDGER_0_7_0_EXPORT_POND_STDOUT : LEDGER_0_7_0_CARD_NONE_STDOUT)
+      case 'search':
+        return printed(LEDGER_0_7_0_SEARCH_STDOUT)
+      default:
+        return printed(LEDGER_0_7_0_VERIFY_STDOUT)
+    }
+  }
+
+  async function open($: Parameters<TestBody>[0], on: On, args: string, surface: 'terminal' | 'desktop') {
+    engine(on, [], captured)
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.command.run(command(args))
+    const ui = await $.ui.mount({ ...paneAt(100), surface })
+    await ui.press({ key: 'refresh' })
+    return ui
+  }
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    test(`every list screen draws, with no notice, on ${surface}`, async ($, on) => {
+      const ui = await open($, on, '', surface)
+      expect(await ui.find({ key: 'refused-notice' })).toBe(undefined)
+      expect((await ui.find({ type: 'Text', text: /schema 10/ }))?.text).toContain('/data/home.db · schema 10')
+      expect((await ui.find({ key: 'tile-ready' }))?.text).toBe('3 ready')
+      expect((await ui.find({ key: 'tile-claimed' }))?.text).toBe('2 claimed')
+      expect((await ui.find({ key: 'expired-pond' }))?.text).toContain('ledger --db /data/home.db state pond --status open')
+      expect(await ui.find({ key: 'stale-claims' })).toBe(undefined)
+
+      await ui.press({ key: 'tab-needs' })
+      expect(await ui.find({ key: 'decision-hedge' })).toBeDefined()
+      expect(await ui.find({ key: 'blocked-fence' })).toBeDefined()
+      expect((await ui.findAll({ type: 'Button', text: /seat-[ab]/ })).map(one => one.key)).toEqual(['claimed-beds', 'claimed-shed'])
+      expect((await ui.find({ key: 'expired-pond' }))?.text).toContain('seat-c')
+
+      await ui.press({ key: 'tab-items' })
+      expect((await ui.find({ key: 'row-garden' }))?.text).toContain('2 of 3')
+      await ui.press({ key: 'tab-decisions' })
+      expect((await ui.find({ key: 'decision-row-15' }))?.text).toContain('A hedge on the north side')
+      await ui.press({ key: 'tab-home' })
+      await ui.press({ key: 'verify' })
+      expect((await ui.find({ type: 'Text', text: /ok, 27 events/ }))?.text).toContain('● ok, 27 events')
+      await ui.unmount()
+    })
+  }
+
+  test('an item whose lease has ended says so, although the card reads open', async ($, on) => {
+    const ui = await open($, on, 'pond', 'terminal')
+    const claim = await ui.find({ key: 'claim' })
+    expect(claim?.text).toMatch(/^claimed by seat-c · lease ended \d+[smhd] ago$/)
+    expect((await ui.find({ key: 'lease-ended' }))?.text).toBe('lease ended; a takeover may claim it')
+    await ui.unmount()
+  })
+
+  test('an open question draws its options', async ($, on) => {
+    const ui = await open($, on, 'hedge', 'terminal')
+    expect((await ui.find({ key: 'options' }))?.text).toContain('B) Wall — faster, dearer')
+    await ui.unmount()
+  })
+
+  test('its refusal for a database that is not there draws the quick start', async ($, on) => {
+    const missing: Partial<Record<Verb, string>> = { doctor: LEDGER_0_7_0_MISSING_DOCTOR_STDOUT, query: LEDGER_0_7_0_MISSING_QUERY_STDOUT, ready: LEDGER_0_7_0_MISSING_READY_STDOUT, decisions: LEDGER_0_7_0_MISSING_DECISIONS_STDOUT }
+    const ui = await openOver($, on, '', verb => printed(missing[verb]!))
+    expect((await ui.find({ type: 'Text', text: /No ledger database yet/ }))?.text).toBe('No ledger database yet')
+    expect(await ui.find({ key: 'refused-notice' })).toBe(undefined)
     await ui.unmount()
   })
 })
