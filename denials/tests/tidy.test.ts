@@ -70,6 +70,10 @@ describe('the cleanup', () => {
     await tidy(under.$, 'own', inTime)
     expect(under.held.has('old')).toBe(true)
 
+    const months = shared(Array.from({ length: SESSIONS - 100 }, (_, at): [string, unknown] => [`old-${at}`, { ...ZERO, at: OLD }]))
+    await tidy(months.$, 'own', inTime)
+    expect(months.held.size).toBe(SESSIONS - 100)
+
     const young = shared(filled(SESSIONS + 5, ['month', { ...ZERO, at: NOW - AGE_MS }]))
     await tidy(young.$, 'own', inTime)
     expect(young.held.size).toBe(SESSIONS + 5)

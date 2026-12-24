@@ -78,7 +78,10 @@ describe('the queue', () => {
   test('is waited for no longer than asked, and with it a job that another one queued', async () => {
     const { $, pass } = hand()
     const ran: string[] = []
-    later($, async () => later($, async () => void ran.push('queued by a job')))
+    later($, async () => later($, async () => {
+      await turnOver()
+      ran.push('queued by a job')
+    }))
     await drained($, 100)
     expect(ran).toEqual(['queued by a job'])
 
