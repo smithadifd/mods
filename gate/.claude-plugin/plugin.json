@@ -1,0 +1,29 @@
+{
+  "name": "gate",
+  "version": "0.1.0",
+  "description": "A /gate pane for the current branch's pull request: every job's conclusion on the exact head, who reviewed which commit, and the head-pinned merge line to copy. Reads through git and gh only and never merges.",
+  "author": {
+    "name": "Andrew"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "jobs": {
+      "type": "string",
+      "title": "Jobs that gate",
+      "description": "The names of the jobs that must be green, separated by semicolons, for example: build; test (22). Empty counts every job on the head.",
+      "default": ""
+    },
+    "reviewFamilies": {
+      "type": "string",
+      "title": "Review families",
+      "description": "Labels for groups of reviewers, each of which must approve the head, for example: people=alice+bob; bots=review-bot. Empty asks for one approval from anyone.",
+      "default": ""
+    },
+    "refreshSeconds": {
+      "type": "number",
+      "title": "Refresh every (seconds)",
+      "description": "How often the pull request is read again; 15 at least. 0 turns the timer off: it is then read at the start, after each turn, on /gate and on Refresh.",
+      "default": 120
+    }
+  }
+}
