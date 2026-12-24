@@ -692,6 +692,18 @@ describe('the end of a session, with a cleanup at work', () => {
     expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: later })
   })
 
+  test('an unchanged tally stored a minute ago is written with the present time too', async ($, on) => {
+    const { clock, stored, writes } = engine(on, {}, now)
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.settle()
+    await clock.advance(60_000)
+    await endSession($)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1, at: now + 60_000 })
+    expect(writes).toEqual([SESSION, SESSION])
+  })
+
   test('an entry removed long before the end stands again', async ($, on) => {
     const { stored } = await idle($, on)
     stored.delete(SESSION)
