@@ -1,0 +1,41 @@
+{
+  "name": "meter",
+  "version": "0.1.0",
+  "description": "A colored meter in the prompt footer for how full the context is and how each plan window is pacing, and a band above the prompt once the context passes a handoff line you set",
+  "author": {
+    "name": "Andrew"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "handoffTokens": {
+      "type": "number",
+      "title": "Handoff line (tokens)",
+      "description": "The context size at which you would rather hand the work to a fresh session than carry on. Past it, the band suggests a handoff note or /compact.",
+      "default": 300000
+    },
+    "limitTokens": {
+      "type": "number",
+      "title": "Limit (tokens)",
+      "description": "The context size you do not want to pass. Past it, the band says to hand off now. A limit below the handoff line counts as the handoff line.",
+      "default": 360000
+    },
+    "band": {
+      "type": "boolean",
+      "title": "Band above the prompt",
+      "description": "Show a band above the prompt, with a Hide button, once the context passes the handoff line or the limit.",
+      "default": true
+    },
+    "footer": {
+      "type": "boolean",
+      "title": "Footer meter",
+      "description": "Show the meter in the prompt footer: the context against the handoff line and the limit, and each plan window against its reset, each part in its own color.",
+      "default": true
+    },
+    "statusLine": {
+      "type": "boolean",
+      "title": "Status line too",
+      "description": "Also show the meter, with the estimated cost, as a plain status line under the prompt. Claude Code colors that line itself, so its parts cannot take their own colors.",
+      "default": false
+    }
+  }
+}

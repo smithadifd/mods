@@ -8,9 +8,14 @@
       "name": "ledger",
       "source": "./ledger",
       "description": "A /ledger pane over an append-only item ledger: what needs you, what is moving, and what was decided on which words. Reads through the ledger CLI only and never writes an event."
+    },
+    {
+      "name": "meter",
+      "source": "./meter",
+      "description": "A colored meter in the prompt footer for how full the context is and how each plan window is pacing, and a band above the prompt once the context passes a handoff line you set."
     }
   ],
   "metadata": {
-    "description": "Claude Code mods: panes beside the chat that draw what a person needs to see while agents work."
+    "description": "Claude Code mods: panes and meters beside the chat that draw what a person needs to see while agents work."
   }
 }

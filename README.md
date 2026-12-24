@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Claude Code mods: panes that sit beside the chat in a Claude Code session and draw what a person needs to see while an agent works. Each mod is its own plugin and installs on its own. The first is `ledger`, a read-only pane over an append-only item ledger.
+Claude Code mods: panes that sit beside the chat in a Claude Code session and draw what a person needs to see while an agent works. Each mod is its own plugin and installs on its own. There are two: `ledger`, a read-only pane over an append-only item ledger, and `meter`, a footer meter for the context and the plan windows.
 
 ## Why
 
@@ -19,6 +19,7 @@ One marketplace file at the root and one plugin folder per mod. A mod runs hooks
 | Mod | What it draws | Reads |
 | --- | --- | --- |
 | `ledger` | A `/ledger` pane: what needs you, every item, one item's card and log, the decisions and the words they rest on, and a search. | The [ledger](https://github.com/smithadifd/ledger) CLI, read verbs only. |
+| `meter` | A meter in the prompt footer: how full the context is and how each plan window is pacing. A band above the prompt once the context passes a line you set. | The session's own usage figures, from Claude Code. |
 
 The difference is in how each mod is built. Every mod ships its tests, which `claude plugin test` runs against the engine itself; type-checks against the engine's own declarations; and passes `claude plugin validate --strict`. Every change is reviewed before merge by a reviewer with no context of the build, and code changes also by a second model family, with the guarded line reverted and the test shown failing. A mod that reads a person's data runs a fixed list of read commands and nothing else: for `ledger` the list is code, and a test proves that a write verb cannot be built.
 
@@ -73,6 +74,8 @@ Without the `#ledger--v0.3.0` the marketplace follows `main`, which can be ahead
 
 To run a mod from a clone instead, with a reload on every save, start a session with `claude --plugin-dir` pointed at the ledger folder of your clone, or name that folder in `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of the settings file under your install root; the mod's options then live under `pluginConfigs.ledger.options` in the same file. Use one route, not both: a session that loads the same mod twice refuses the second `/ledger`.
 
+`meter` has no tagged release yet. Until it has one, run it from a clone in the same way, with `--plugin-dir` pointed at the meter folder. Once a release carries it, `claude plugin install meter@mods` installs it from the marketplace added above.
+
 ## Uninstall
 
 Remove the plugin, then the marketplace that offered it:
@@ -123,6 +126,40 @@ The mod supports ledger 0.1.19 and newer: that is the oldest ledger whose item l
 
 Status and standing are drawn with the engine's theme keys, so the pane follows the person's own theme in light and dark. Each is also told by a glyph, so color is never the only carrier of meaning: `●` open, `◆` claimed, `✖` blocked and `○` closed for items; `●` settled, `◐` lean and `○` superseded for decisions. The bars on Home carry a legend in words.
 
+## The meter mod
+
+Two budgets run down while an agent works: the context window, and on a subscription the plan's five-hour and seven-day windows. Both are easy to notice too late. `meter` keeps them in sight without a turn or a command. It reads only what Claude Code itself reports about the session; it runs no program, opens no file and sends no request.
+
+### What you see
+
+- **A meter in the prompt footer**, after anything already shown there: `ctx 182k, handoff at 300k · 5h 42% resets 3h00m · 7d 61% resets 2d4h`.
+  - `ctx` is the size of the context at the last response, then the next line it is heading for. Past the handoff line it reads `ctx 312k, past handoff line, limit 360k`, and past the limit `ctx 372k, PAST LIMIT 360k`. It turns yellow at nine tenths of the handoff line, bold yellow past it and bold red past the limit. In a model whose window is no larger than the handoff line it reads against the window instead, `ctx 150k/200k`, yellow from 80% full and red from 95%.
+  - `5h` and `7d` are the plan windows, and `spend` a gateway's spend limit, each with the share used and the time to its reset. `fast` means use runs ten points or more ahead of an even pace to the reset. `spare` means the last fifth of the window has begun with at least 40% left, which the reset will discard. A window turns yellow when it is fast or 75% used, red from 90% used, and blue when it is spare.
+- **A band above the prompt** once the context passes the handoff line, and again once it passes the limit, saying what to do about it. **Hide** puts it away until the next line is passed. It leaves by itself when the context is back under the handoff line, after `/compact` for example.
+- **One toast** each time a line is passed.
+
+The *handoff line* is the context size at which you would rather have the agent write down where the work stands and carry on in a fresh session; the *limit* is the size you do not want to pass at all. Both are yours to set. A session with nothing to report yet, such as a new one on API billing before its first response, draws nothing.
+
+### Options
+
+Set when the mod is installed, and afterwards in `/config`, or with `claude plugin configure` as under Install. This sets a lower handoff line and limit:
+
+```sh
+echo '{"handoffTokens": "150000", "limitTokens": "180000"}' | claude plugin configure meter@mods --values-stdin
+```
+
+For a `--plugin-dir` load, set them under `pluginConfigs.meter.options` in `~/.claude/settings.json`.
+
+| Option | Default | What it is |
+| --- | --- | --- |
+| `handoffTokens` | `300000` | The handoff line, in tokens. |
+| `limitTokens` | `360000` | The limit, in tokens. One set below the handoff line counts as the handoff line. |
+| `band` | `true` | The band above the prompt. The toast is not part of it and stays. |
+| `footer` | `true` | The meter in the prompt footer. |
+| `statusLine` | `false` | The same meter as a plain status line under the prompt as well, with the session's cost at the end (`$2.50 est.`). The cost is Claude Code's own estimate at list price; on a subscription it is not a charge. |
+
+A token count that is not a positive number is read as the default.
+
 ## Writing a mod
 
 A mod is a folder with three files: `.claude-plugin/plugin.json` (its name, version, description and `userConfig` options), `hooks/hooks.json` naming the module, and the module itself, `hooks/register.tsx`, which exports `register` and receives `on` for its hooks and `options` for the person's settings. A mod that keeps state adds `types/index.d.ts`. The `plugin-authoring` skill that ships with Claude Code documents the whole interface. The engine writes the API's TypeScript declarations beside a mod each time an interactive session loads it, into `.claude-plugin/types/`, which is why that folder is ignored here.
@@ -151,14 +188,14 @@ No hard-coded paths: options and the environment carry what differs between mach
 
 ## Status and roadmap
 
-`ledger` 0.3.0 (see [CHANGELOG.md](CHANGELOG.md)), with the unreleased changes on `main` built and tested on Claude Code 2.1.357. The hooks-module interface is in early access on current builds and may change between releases; a mod here is checked against the build CI names.
+`ledger` 0.3.0 (see [CHANGELOG.md](CHANGELOG.md)), with the unreleased changes on `main`, and `meter` 0.1.0, not yet released, are built and tested on Claude Code 2.1.357. The hooks-module interface is in early access on current builds and may change between releases; a mod here is checked against the build CI names.
 
 In motion, in rough order:
 
 - **Activity from events.** The Home sparkline counts items by the day of their newest event. The ledger now has an `events` verb that lists events across items; the mod does nothing with it yet. With it the sparkline can count events per day, and a screen can list them as a feed.
 - **Open questions across items.** Needs you lists open decision items. The ledger now has a `questions` verb that lists every open ask across items, oldest first; the mod does nothing with it yet. With it Needs you can list each ask with its item and how long it has waited, without one `card` per item.
 - **Actions.** Answering an open question, adding a note, closing or reopening an item and linking a document, each through the CLI, each behind a visible confirm, each stamped so the ledger says a pane wrote it, and all opt-in. Never claiming an item: that is the work loop's.
-- **More mods.** A context and plan-window meter for the status line is the next to move here.
+- **More in the meter.** The model, its effort level and the cost in the footer, and a pane with the detail behind each figure.
 
 ## Built on
 
