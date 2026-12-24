@@ -1,13 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { View } from '../types'
+import type { ListVerb, Refusal, View } from '../types'
 import {
+  LIST_VERBS,
   LedgerError,
   argvFor,
   cliFrom,
   dataOf,
   isMissingDatabase,
+  listData,
   parseCard,
   parseDecisions,
   parseDoctor,
@@ -15,9 +17,10 @@ import {
   parseHits,
   parseItems,
   parseVerify,
+  sourceOf,
 } from './cli'
 import type { Cli, Ran, Verb } from './cli'
-import { navBack, navOpen, navStep, parseCommandArgs, scrollArgs } from './model'
+import { leaveItem, navBack, navOpen, navStep, parseCommandArgs, scrollArgs, viewOf, withoutAnswers } from './model'
 import { draw } from './screens'
 import type { Act, Ui } from './screens'
 
@@ -32,6 +35,10 @@ const EMPTY: View = {
   loading: false,
   error: null,
   loadedAt: null,
+  refused: [],
+  readAt: {},
+  source: null,
+  isSameRefresh: false,
   doctor: null,
   items: [],
   ready: [],
@@ -60,12 +67,44 @@ const EMPTY: View = {
 }
 
 // Change the tag when View's fields change: it declines what an earlier version stored.
-const view = atom({ plugin: 'ledger', key: 'view' } as const, EMPTY, { shape: 'view-4' })
+const view = atom({ plugin: 'ledger', key: 'view' } as const, EMPTY, { shape: 'view-6' })
 
 // Each load takes a number; a result from an older load than the latest is dropped.
 let loads = 0
 let itemLoads = 0
 let searches = 0
+
+/**
+ * The first step of what the person did, or of a refresh: from here on the view is this ledger's, with nothing of another
+ * left in it. Whatever goes on after an await uses `land`: the options may have changed meanwhile, and a second `change`
+ * would turn the view back to the ledger the person has left.
+ */
+async function change($: EngineInterface, cli: Cli, to: (current: View) => View): Promise<void> {
+  await update($, view, current => to(viewOf(current, sourceOf(cli))))
+}
+
+/**
+ * Puts an answer or a further step into the view, unless the view has gone over to another ledger meanwhile. A changed
+ * option reloads this module, so the counters above cannot tell: only the source kept in the view does. False when dropped.
+ */
+async function land($: EngineInterface, cli: Cli, to: (current: View) => View): Promise<boolean> {
+  let isLanded = false
+  await update($, view, current => {
+    isLanded = current.source === sourceOf(cli)
+    return isLanded ? to(current) : current
+  })
+  return isLanded
+}
+
+/** Whether a load is itself what the person did (`first`), or goes on from an earlier step (`next`). */
+type Step = 'first' | 'next'
+
+/** Begins a load with `change` or `land`, as its step says. False when the view is another ledger's: then nothing is read. */
+async function begin($: EngineInterface, cli: Cli, step: Step, to: (current: View) => View): Promise<boolean> {
+  if (step === 'next') return land($, cli, to)
+  await change($, cli, to)
+  return true
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -95,40 +134,74 @@ function reason(error: unknown): string {
   return message(error)
 }
 
-/** Re-reads everything the Home, Needs you, Items and Decisions screens draw from. */
-async function loadAll($: EngineInterface, cli: Cli): Promise<void> {
-  loads += 1
-  const load = loads
-  await update($, view, current => ({ ...current, loading: true, error: null }))
+type Answer<T> = { ok: true; value: T } | { ok: false; error: unknown }
+
+/** One list read on its own: what it answered, or why it did not. It never throws, so no read takes another down. */
+async function attempt<T>($: EngineInterface, cli: Cli, verb: ListVerb, args: readonly string[], parse: (data: unknown) => T): Promise<Answer<T>> {
   try {
-    const [doctor, items, ready, decisions] = await Promise.all([
-      run($, cli, 'doctor'),
-      run($, cli, 'query', ['--limit', ROW_LIMIT]),
-      run($, cli, 'ready', ['--limit', ROW_LIMIT]),
-      run($, cli, 'decisions', ['--limit', ROW_LIMIT]),
-    ])
-    if (load !== loads) return
-    await update($, view, current => ({
-      ...current,
-      loading: false,
-      loadedAt: nowIso(),
-      doctor: parseDoctor(doctor),
-      items: parseItems(items),
-      ready: parseItems(ready).map(one => one.id),
-      decisions: parseDecisions(decisions),
-    }))
+    return { ok: true, value: parse(listData(verb, await exec($, cli, verb, args))) }
   } catch (error) {
-    if (load !== loads) return
-    const why = reason(error)
-    await update($, view, current => ({ ...current, loading: false, error: why }))
+    return { ok: false, error }
   }
 }
 
-/** Reads one item's card and its log; `false` when the ledger has no such item. */
-async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boolean> {
+/**
+ * Re-reads everything the Home, Needs you, Items and Decisions screens draw from. Each read stands alone: one that is
+ * refused keeps what it read last from this ledger and is named in the notice, and the others are drawn as they answered.
+ * The quick start is only for a database none of the four could read and at least one says is not there; nothing read
+ * before is kept then, the open item included, since the next database at that path is another one.
+ */
+async function loadAll($: EngineInterface, cli: Cli, step: Step = 'first'): Promise<void> {
+  loads += 1
+  const load = loads
+  if (!(await begin($, cli, step, current => ({ ...current, loading: true, error: null })))) return
+  const [doctor, items, ready, decisions] = await Promise.all([
+    attempt($, cli, 'doctor', [], parseDoctor),
+    attempt($, cli, 'query', ['--limit', ROW_LIMIT], parseItems),
+    attempt($, cli, 'ready', ['--limit', ROW_LIMIT], data => parseItems(data).map(one => one.id)),
+    attempt($, cli, 'decisions', ['--limit', ROW_LIMIT], parseDecisions),
+  ])
+  if (load !== loads) return
+  const answers: Record<ListVerb, Answer<unknown>> = { doctor, query: items, ready, decisions }
+  const at = nowIso()
+  const readAt: Partial<Record<ListVerb, string>> = {}
+  const refused: Refusal[] = []
+  let missing: unknown = null
+  for (const verb of LIST_VERBS) {
+    const answer = answers[verb]
+    if (answer.ok) {
+      readAt[verb] = at
+      continue
+    }
+    refused.push({ verb, reason: message(answer.error) })
+    if (isMissingDatabase(answer.error)) missing = answer.error
+  }
+  if (refused.length === LIST_VERBS.length && missing !== null) {
+    // An item or a search still being read was read from the database that is gone.
+    itemLoads += 1
+    searches += 1
+    await land($, cli, current => ({ ...leaveItem(withoutAnswers(current)), error: reason(missing) }))
+    return
+  }
+  await land($, cli, current => ({
+    ...current,
+    loading: false,
+    loadedAt: refused.length === LIST_VERBS.length ? current.loadedAt : at,
+    refused,
+    readAt: { ...current.readAt, ...readAt },
+    isSameRefresh: doctor.ok || items.ok ? doctor.ok && items.ok : current.isSameRefresh,
+    doctor: doctor.ok ? doctor.value : current.doctor,
+    items: items.ok ? items.value : current.items,
+    ready: ready.ok ? ready.value : current.ready,
+    decisions: decisions.ok ? decisions.value : current.decisions,
+  }))
+}
+
+/** Reads one item's card and its log; `false` when the ledger has no such item. An answer nobody waits for any more is `true`. */
+async function loadItem($: EngineInterface, cli: Cli, id: string, step: Step): Promise<boolean> {
   itemLoads += 1
   const load = itemLoads
-  await update($, view, (current): View => ({
+  const isBegun = await begin($, cli, step, (current): View => ({
     ...current,
     screen: 'item',
     itemId: id,
@@ -139,6 +212,7 @@ async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boole
     itemLoading: true,
     itemError: null,
   }))
+  if (!isBegun) return true
   try {
     // A failed or malformed log must not take the card's own sections down with it, nor pass for an empty log.
     const [card, log] = await Promise.all([
@@ -151,7 +225,7 @@ async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boole
     if (load !== itemLoads) return true
     const detail = parseCard(card)
     const events = 'error' in log ? { events: [], onItem: 0, decayed: 0, error: log.error } : parseEvents(log.data)
-    await update($, view, current => ({
+    await land($, cli, current => ({
       ...current,
       itemLoading: false,
       itemReadAt: nowIso(),
@@ -168,100 +242,102 @@ async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boole
   } catch (error) {
     if (load !== itemLoads) return true
     const missing = error instanceof LedgerError && (error.code === 'not_found' || /not found|no such|no item|unknown item/i.test(error.message))
-    await update($, view, current => ({ ...current, itemLoading: false, itemError: `could not read ${id}: ${reason(error)}` }))
-    return !missing
+    const isLanded = await land($, cli, current => ({ ...current, itemLoading: false, itemError: `could not read ${id}: ${reason(error)}` }))
+    return !(isLanded && missing)
   }
 }
 
-async function runSearch($: EngineInterface, cli: Cli, words: string): Promise<void> {
+async function runSearch($: EngineInterface, cli: Cli, words: string, step: Step = 'first'): Promise<void> {
   searches += 1
   const search = searches
   const trimmed = words.trim()
-  await update($, view, (current): View => ({ ...current, screen: 'search', query: trimmed, searched: trimmed === '' ? null : current.searched, loading: trimmed !== '' }))
+  const isBegun = await begin($, cli, step, (current): View => ({ ...current, screen: 'search', query: trimmed, searched: trimmed === '' ? null : current.searched, loading: trimmed !== '' }))
+  if (!isBegun) return
   if (trimmed === '') {
-    await update($, view, current => ({ ...current, hits: [], loading: false }))
+    await land($, cli, current => ({ ...current, hits: [], loading: false }))
     return
   }
   try {
     const data = await run($, cli, 'search', ['--limit', SEARCH_LIMIT, '--', ...trimmed.split(/\s+/)])
     if (search !== searches) return
-    await update($, view, current => ({ ...current, loading: false, hits: parseHits(data), searched: trimmed, error: null }))
+    await land($, cli, current => ({ ...current, loading: false, hits: parseHits(data), searched: trimmed, error: null }))
   } catch (error) {
     if (search !== searches) return
     const why = reason(error)
-    await update($, view, current => ({ ...current, loading: false, hits: [], searched: trimmed, error: why }))
+    // This error draws the quick start too, so what was read before goes here as it does in loadAll.
+    await land($, cli, current => ({ ...(isMissingDatabase(error) ? withoutAnswers(current) : current), loading: false, hits: [], searched: trimmed, error: why }))
   }
 }
 
 async function runVerify($: EngineInterface, cli: Cli): Promise<void> {
-  await update($, view, current => ({ ...current, verifying: true }))
+  await change($, cli, current => ({ ...current, verifying: true }))
   let ran: Ran
   try {
     ran = await exec($, cli, 'verify', [])
   } catch (error) {
     const why = message(error)
-    await update($, view, current => ({ ...current, verifying: false, verify: { ok: false, events: 0, message: why, at: nowIso() } }))
+    await land($, cli, current => ({ ...current, verifying: false, verify: { ok: false, events: 0, message: why, at: nowIso() } }))
     return
   }
   const verified = parseVerify(ran, nowIso())
-  await update($, view, current => ({ ...current, verifying: false, verify: verified }))
+  await land($, cli, current => ({ ...current, verifying: false, verify: verified }))
 }
 
 function actions($: EngineInterface, cli: Cli): Act {
+  const seen = async (): Promise<View> => viewOf(await read($, view), sourceOf(cli))
   return {
-    go: screen => void update($, view, current => ({ ...current, screen, page: screen === current.screen ? current.page : 0 })),
+    go: screen => void change($, cli, current => ({ ...current, screen, page: screen === current.screen ? current.page : 0 })),
     refresh: () => {
       void loadAll($, cli)
-      void read($, view).then(current => {
-        if (current.screen === 'item' && current.itemId !== null) void loadItem($, cli, current.itemId)
-        if (current.screen === 'search' && current.searched !== null) void runSearch($, cli, current.searched)
+      void seen().then(current => {
+        if (current.screen === 'item' && current.itemId !== null) void loadItem($, cli, current.itemId, 'next')
+        if (current.screen === 'search' && current.query !== '') void runSearch($, cli, current.query, 'next')
       })
     },
     openItem: (id, siblings) =>
       void (async () => {
-        await update($, view, (current): View => {
+        await change($, cli, (current): View => {
           const next = navOpen({ screen: current.screen, itemId: current.itemId, history: current.history, siblings: current.siblings }, id, siblings ?? null)
           return { ...current, history: next.history, siblings: next.siblings }
         })
-        await loadItem($, cli, id)
+        await loadItem($, cli, id, 'next')
       })(),
     step: delta =>
-      void read($, view).then(current => {
+      void seen().then(current => {
         const target = navStep({ screen: current.screen, itemId: current.itemId, history: current.history, siblings: current.siblings }, delta)
-        if (target !== null) void loadItem($, cli, target)
+        if (target !== null) void loadItem($, cli, target, 'next')
       }),
     historyBack: () =>
-      void read($, view).then(async current => {
+      void seen().then(async current => {
         const back = navBack({ screen: current.screen, itemId: current.itemId, history: current.history, siblings: current.siblings })
         if (back === null) return
-        await update($, view, (now): View => ({ ...now, history: back.history }))
-        await loadItem($, cli, back.id)
+        if (await land($, cli, (now): View => ({ ...now, history: back.history }))) await loadItem($, cli, back.id, 'next')
       }),
     jump: async key => {
       const moved = await $.ui.scroll(scrollArgs(PANE, key))
       if (moved.deny !== undefined) $.ui.toast(`Could not scroll: ${moved.deny}`)
     },
-    setTimelineOrder: order => void update($, view, current => ({ ...current, timelineOrder: order })),
-    setTimelineKind: kind => void update($, view, current => ({ ...current, timelineKind: kind })),
+    setTimelineOrder: order => void change($, cli, current => ({ ...current, timelineOrder: order })),
+    setTimelineKind: kind => void change($, cli, current => ({ ...current, timelineKind: kind })),
     toggleEvent: eventId =>
-      void update($, view, (current): View => ({
+      void change($, cli, (current): View => ({
         ...current,
         openEvents: current.openEvents.includes(eventId) ? current.openEvents.filter(one => one !== eventId) : [...current.openEvents, eventId],
       })),
     toggleSpec: eventId =>
-      void update($, view, (current): View => ({
+      void change($, cli, (current): View => ({
         ...current,
         openSpecs: current.openSpecs.includes(eventId) ? current.openSpecs.filter(one => one !== eventId) : [...current.openSpecs, eventId],
       })),
-    back: () => void update($, view, (current): View => ({ ...current, screen: 'items' })),
-    listWith: (type, status) => void update($, view, (current): View => ({ ...current, screen: 'items', typeFilter: type, statusFilter: status, page: 0 })),
-    setType: type => void update($, view, current => ({ ...current, typeFilter: type, page: 0 })),
-    setStatus: status => void update($, view, current => ({ ...current, statusFilter: status, page: 0 })),
-    setStanding: standing => void update($, view, current => ({ ...current, standingFilter: standing, page: 0, expanded: null })),
-    page: delta => void update($, view, current => ({ ...current, page: Math.max(0, current.page + delta) })),
+    back: () => void change($, cli, (current): View => ({ ...current, screen: 'items' })),
+    listWith: (type, status) => void change($, cli, (current): View => ({ ...current, screen: 'items', typeFilter: type, statusFilter: status, page: 0 })),
+    setType: type => void change($, cli, current => ({ ...current, typeFilter: type, page: 0 })),
+    setStatus: status => void change($, cli, current => ({ ...current, statusFilter: status, page: 0 })),
+    setStanding: standing => void change($, cli, current => ({ ...current, standingFilter: standing, page: 0, expanded: null })),
+    page: delta => void change($, cli, current => ({ ...current, page: Math.max(0, current.page + delta) })),
     search: words => void runSearch($, cli, words),
     verify: () => void runVerify($, cli),
-    toggle: eventId => void update($, view, current => ({ ...current, expanded: current.expanded === eventId ? null : eventId })),
+    toggle: eventId => void change($, cli, current => ({ ...current, expanded: current.expanded === eventId ? null : eventId })),
     copy: text => {
       if (text === '') return
       void $.ui.copy({ text }).then(copied => {
@@ -284,32 +360,35 @@ export const register: Register = (on, options) => {
     })
     if (refreshMs > 0) {
       $.clock.every(refreshMs, async () => {
-        const current = await read($, view)
+        const current = viewOf(await read($, view), sourceOf(cli))
         // A re-read would redraw the search field under the person's typing.
         if (!current.isOpen || current.loading || current.screen === 'search') return
-        await loadAll($, cli)
+        await loadAll($, cli, 'next')
       })
     }
+    // A changed option reloads the module over the view it kept: a pane left open on another ledger reads this one now.
+    const kept = await read($, view)
+    if (kept.isOpen && kept.source !== sourceOf(cli)) void loadAll($, cli)
     return started
   })
 
   on('command.run', { command: 'ledger' }, async ($, e) => {
     const asked = parseCommandArgs(e.args)
     const opened = await $.ui.open({ id: PANE, title: 'Ledger', focus: true })
-    await update($, view, current => ({ ...current, isOpen: true }))
-    void loadAll($, cli)
+    await change($, cli, current => ({ ...current, isOpen: true }))
+    void loadAll($, cli, 'next')
     if ('id' in asked) {
-      await update($, view, (current): View => ({ ...current, history: [], siblings: [] }))
-      void loadItem($, cli, asked.id).then(found => {
+      await land($, cli, (current): View => ({ ...current, history: [], siblings: [] }))
+      void loadItem($, cli, asked.id, 'next').then(found => {
         // One word that names no item is a search for it.
-        if (!found) void runSearch($, cli, asked.id)
+        if (!found) void runSearch($, cli, asked.id, 'next')
       })
     } else if ('query' in asked) {
-      void runSearch($, cli, asked.query)
+      void runSearch($, cli, asked.query, 'next')
     } else if ('status' in asked) {
-      await update($, view, (current): View => ({ ...current, screen: 'items', typeFilter: 'all', statusFilter: asked.status, page: 0 }))
+      await land($, cli, (current): View => ({ ...current, screen: 'items', typeFilter: 'all', statusFilter: asked.status, page: 0 }))
     } else {
-      await update($, view, current => ({ ...current, screen: asked.screen }))
+      await land($, cli, current => ({ ...current, screen: asked.screen }))
     }
     return { text: opened.isPlaced ? 'Ledger pane opened.' : `Ledger pane is waiting: ${opened.reason}` }
   })
@@ -321,7 +400,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui: Ui = $.ui.resolve(e)
-    const current = await read($, view)
+    const current = viewOf(await read($, view), sourceOf(cli))
     return draw(ui, current, actions($, cli), {
       width: e.props.bodyColumns,
       rows: e.props.scroll.bodyRows,
