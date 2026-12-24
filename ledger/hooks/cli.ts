@@ -1,4 +1,4 @@
-import type { AskOption, Decision, Detail, Doctor, Event, Hit, Item, Line, Question, Verify } from '../types'
+import type { AskOption, Decision, Detail, Doctor, Event, Hit, Item, Line, ListVerb, Question, Verify } from '../types'
 
 /** How the pane reaches the ledger: the command's words, where to run it, which database. */
 export type Cli = { argv: string[]; cwd: string | undefined; db: string }
@@ -48,6 +48,14 @@ export function cliFrom(options: Record<string, unknown>): Cli {
     cwd: folder === '' ? undefined : folder,
     db: str(options.db).trim(),
   }
+}
+
+/**
+ * One string per ledger the three options can name: the command, the folder it runs in and the database option. With the
+ * folder or the database option empty, the session's own folder or `LEDGER_DB` decides, and a change there is not seen here.
+ */
+export function sourceOf(cli: Cli): string {
+  return JSON.stringify([cli.argv, cli.cwd ?? '', cli.db])
 }
 
 /** The argv for one read verb. A verb outside READ_VERBS is refused here, in code. */
@@ -106,9 +114,36 @@ export function dataOf(verb: Verb, ran: Ran): unknown {
   throw new LedgerError(verb, envelope.code, envelope.message)
 }
 
+/** The reads the lists are drawn from, in the order a notice names them. */
+export const LIST_VERBS: readonly ListVerb[] = ['doctor', 'query', 'ready', 'decisions']
+
+/** The list each answer must hold; doctor's answer is one object, not a list. */
+const ANSWER_LIST: Record<Exclude<ListVerb, 'doctor'>, string> = { query: 'items', ready: 'items', decisions: 'decisions' }
+
+/**
+ * The data of one of the list reads; `null` when it found no rows. Anything else throws a LedgerError: a refusal, and
+ * an answer without the list (or, for doctor, the object) it should hold, which must never pass for an empty ledger.
+ */
+export function listData(verb: ListVerb, ran: Ran): unknown {
+  const envelope = parseEnvelope(ran)
+  if (!envelope.ok) {
+    if (envelope.code === 'empty' && verb !== 'doctor') return null
+    throw new LedgerError(verb, envelope.code, envelope.message)
+  }
+  if (verb === 'doctor') {
+    if (!isObject(envelope.data)) throw new LedgerError(verb, 'unreadable', 'the answer is not an object')
+  } else if (!isObject(envelope.data) || !Array.isArray(envelope.data[ANSWER_LIST[verb]])) {
+    throw new LedgerError(verb, 'unreadable', `the answer holds no list of ${ANSWER_LIST[verb]}`)
+  }
+  return envelope.data
+}
+
 /** True when the refusal says the database is not there yet: the quick start, not an error. */
 export function isMissingDatabase(error: unknown): boolean {
   if (!(error instanceof LedgerError)) return false
+  if (error.code === 'missing_db') return true
+  // An item the ledger does not hold is `not_found`: the database is there.
+  if (error.code === 'not_found') return false
   return /does not exist|no such file|not found/i.test(error.message)
 }
 
@@ -148,6 +183,8 @@ export function parseDoctor(data: unknown): Doctor {
   const root = isObject(data) ? data : {}
   const search = isObject(root.search) ? root.search : {}
   const expired = isObject(root.expired_claims) ? list(root.expired_claims.items) : []
+  // `{status: "unknown", items: [], reason}` is doctor saying it could not read the leases, not that none has ended.
+  const expiredUnread = isObject(root.expired_claims) && root.expired_claims.status === 'unknown' ? str(root.expired_claims.reason) || 'no reason given' : null
   // `stale_claims` (lease-less claims older than 7 days) is a later ledger's key. Absent, or neither a list nor an
   // object holding one, it stays out of the result: the pane draws nothing for it and it is not an error.
   const staleRoot = root.stale_claims
@@ -169,6 +206,7 @@ export function parseDoctor(data: unknown): Doctor {
       holder: str(row.holder) || str(row.claim) || str(row.actor),
       expiresAt: str(row.expires_at) || str(row.expired_at),
     })),
+    ...(expiredUnread === null ? {} : { expiredUnread }),
     ...(stale === null
       ? {}
       : {
