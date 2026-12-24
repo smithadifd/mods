@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { TrailKind, TrailTouch } from '../types'
-import { loadedOf } from '../hooks/loaded'
+import { isKeptHere, loadedOf } from '../hooks/loaded'
 import { NO_TRAIL, OUTSIDE, ago, areasOf, bar, clean, cut, cutStart, mergeTouches, pathOf, placed, segmentOf, sift, tokens, under, without } from '../hooks/model'
 import { BREAKDOWN, ROWS, editOf, readOf, row, use } from './engine'
 
@@ -81,6 +81,17 @@ describe('paths and areas', () => {
     expect(pathOf('/')).toBe('/')
     expect(pathOf('C:\\work\\app\\a.ts')).toBe('C:/work/app/a.ts')
     for (const bad of ['a.ts', '', 7, undefined, '/work/\u202ea.ts', '/work/\u0007', `/${'a'.repeat(5000)}`]) expect(pathOf(bad)).toBeNull()
+  })
+
+  test('no hidden character that could change how a row reads', () => {
+    // Soft hyphen, Arabic letter mark, zero-width space, non-joiner and joiner, the two direction marks, word joiner, byte order mark.
+    for (const code of [0x00ad, 0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff]) {
+      const hidden = String.fromCodePoint(code)
+      const path = `/work/app/in${hidden}voice.ts`
+      expect([code.toString(16), pathOf(path), clean(`in${hidden}voice`)]).toEqual([code.toString(16), null, 'in voice'])
+      expect([sift([row(readOf(path))]).touches.length, sift([row(readOf(path))]).unnamed]).toEqual([0, 1])
+    }
+    expect(pathOf('/work/caf\u00e9/\u0645\u0644\u0641.ts')).toBe('/work/caf\u00e9/\u0645\u0644\u0641.ts')
   })
 
   test('a folder is not under one whose name it starts with', () => {
@@ -167,8 +178,9 @@ describe('the breakdown', () => {
   })
 
   test('only a plain false says the drawing stays on this machine', () => {
-    expect(loadedOf({ ...BREAKDOWN, isPersistedOffBox: false })?.isOffBox).toBe(false)
-    for (const said of [true, undefined, null, 0, 'false']) expect(loadedOf({ ...BREAKDOWN, isPersistedOffBox: said })?.isOffBox).toBe(true)
+    expect(isKeptHere({ ...BREAKDOWN, isPersistedOffBox: false })).toBe(true)
+    for (const said of [true, undefined, null, 0, 'false']) expect(isKeptHere({ ...BREAKDOWN, isPersistedOffBox: said })).toBe(false)
+    for (const none of [undefined, null, 'text', []]) expect(isKeptHere(none)).toBe(false)
   })
 
   test('an empty or unknown answer is no breakdown, and no threshold where the engine does not compact', () => {

@@ -33,7 +33,7 @@ export type Trail = {
   mainShell: number
   /** Every tool that is neither a file tool nor a shell, by name. */
   others: TrailCount[]
-  /** File calls that named no full path, so nothing could be listed for them. */
+  /** File calls that named no full path, or one with hidden characters, so nothing could be listed for them. */
   unnamed: number
   /** Rows or calls of a shape the mod does not know. */
   unreadable: number
@@ -42,8 +42,10 @@ export type Trail = {
   agentsUnread: number
   /** Folders the engine could not name a repository for, because the question failed. */
   unplaced: number
-  /** True when the engine gave only the newest messages. */
+  /** True when the engine gave only the newest messages, of the session or of a sub-agent. */
   isPartial: boolean
+  /** True when files touched before a compaction may be missing from `earlier`. */
+  isEarlierPartial: boolean
   isFailed: boolean
   readAt: number | null
 }
@@ -68,8 +70,6 @@ export type TrailLoaded = {
   servers: TrailServer[]
   agents: TrailListed[]
   messages: { total: number; tools: TrailToolShare[]; rest: TrailCategory[] } | null
-  /** False only where the engine said that what a command prints is not stored off this machine. */
-  isOffBox: boolean
 }
 
 export type TrailPane = {

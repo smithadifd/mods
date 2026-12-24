@@ -2,24 +2,40 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Trail, TrailPane, TrailTouch } from '../types'
-import { loadedOf } from './loaded'
+import { isKeptHere, loadedOf } from './loaded'
 import { NO_TRAIL, addCounts, folderOf, mergeTouches, pathOf, placed, segmentOf, sift, without } from './model'
 import type { Copy, RawTouch, Sifted } from './model'
-import { draw } from './pane'
+import { draw, hasPaths } from './pane'
 
 const PANE = 'trail'
 /** How many folders are asked about at once. */
 const ASK_AT_ONCE = 16
+/** The engine gives at most this many rows of a sub-agent's conversation, the newest, and does not say it cut. */
+const MOST_ROWS = 4096
+/** How often in a row a sub-agent may refuse its rows before it is left alone. */
+const MOST_REFUSALS = 3
+/** How long a drawing waits for the engine's word that it stays on this machine, in milliseconds. */
+const ANSWER_WITHIN = 1000
 
 const NO_PANE: TrailPane = { isOpen: false, isReading: false, loaded: null, isLoadedFailed: false, open: [] }
 
 // Change a tag when that value's fields change: it declines what an earlier version stored.
-const trail = atom({ plugin: 'trail', key: 'trail' } as const, NO_TRAIL, { shape: 'trail-1' })
-const pane = atom({ plugin: 'trail', key: 'pane' } as const, NO_PANE, { shape: 'pane-1' })
+const trail = atom({ plugin: 'trail', key: 'trail' } as const, NO_TRAIL, { shape: 'trail-2' })
+const pane = atom({ plugin: 'trail', key: 'pane' } as const, NO_PANE, { shape: 'pane-2' })
 
-// Both can be rebuilt from the engine, so a reload may lose them.
+/** What a sub-agent's rows came to; `isCut` when older ones may be missing. */
+type AgentRows = { sifted: Sifted; isCut: boolean }
+
+// All can be rebuilt from the engine, so a reload may lose them.
 const copies = new Map<string, Copy | null>()
-const agentsRead = new Map<string, Sifted>()
+const agentsRead = new Map<string, AgentRows>()
+/** How often in a row each sub-agent's rows were refused. */
+const agentsRefused = new Map<string, number>()
+
+function forgetAgents(): void {
+  agentsRead.clear()
+  agentsRefused.clear()
+}
 
 /** Reads run one after another, so a compaction and the end of a turn cannot overwrite each other. */
 let last: Promise<void> = Promise.resolve()
@@ -36,14 +52,20 @@ async function mainRows($: EngineInterface, id: string): Promise<{ sifted: Sifte
   return { sifted: sift(await $.session.messages()), isPartial: true }
 }
 
-async function agentRows($: EngineInterface, agentId: string): Promise<Sifted | null> {
+async function agentRows($: EngineInterface, agentId: string): Promise<AgentRows | null> {
   const known = agentsRead.get(agentId)
   if (known !== undefined) return known
+  const refusals = agentsRefused.get(agentId) ?? 0
+  if (refusals >= MOST_REFUSALS) return null
   const rows: unknown = await $.session.messages({ agentId }).catch(() => null)
-  if (!Array.isArray(rows)) return null
-  const sifted = sift(rows)
-  agentsRead.set(agentId, sifted)
-  return sifted
+  if (!Array.isArray(rows)) {
+    agentsRefused.set(agentId, refusals + 1)
+    return null
+  }
+  const found = { sifted: sift(rows), isCut: rows.length >= MOST_ROWS }
+  agentsRead.set(agentId, found)
+  agentsRefused.delete(agentId)
+  return found
 }
 
 /** The sub-agents running now, by id: one started before a compaction is in no row after it. */
@@ -77,7 +99,7 @@ function askedFor(touch: RawTouch): string {
   return touch.kinds.length === 1 && touch.kinds[0] === 'searched' ? touch.path : folderOf(touch.path)
 }
 
-type Gathered = Pick<Trail, 'files' | 'shell' | 'mainShell' | 'others' | 'unnamed' | 'unreadable' | 'agents' | 'agentsUnread' | 'unplaced'>
+type Gathered = Pick<Trail, 'files' | 'shell' | 'mainShell' | 'others' | 'unnamed' | 'unreadable' | 'agents' | 'agentsUnread' | 'unplaced' | 'isPartial'>
 
 /** The main conversation's calls with those of its sub-agents, and of theirs, each path in its area. */
 async function gather($: EngineInterface, main: Sifted, alsoAgents: readonly string[]): Promise<Gathered> {
@@ -85,14 +107,16 @@ async function gather($: EngineInterface, main: Sifted, alsoAgents: readonly str
   const met = new Set<string>()
   const waiting = [...main.agents, ...alsoAgents]
   let agentsUnread = 0
+  let isPartial = false
   for (let id = waiting.shift(); id !== undefined; id = waiting.shift()) {
     if (met.has(id)) continue
     met.add(id)
     const found = await agentRows($, id)
     if (found === null) agentsUnread += 1
     else {
-      parts.push(found)
-      waiting.push(...found.agents)
+      parts.push(found.sifted)
+      waiting.push(...found.sifted.agents)
+      if (found.isCut) isPartial = true
     }
   }
   const root = pathOf(await $.session.root().catch(() => null))
@@ -109,7 +133,13 @@ async function gather($: EngineInterface, main: Sifted, alsoAgents: readonly str
     agents: parts.length - 1,
     agentsUnread,
     unplaced,
+    isPartial,
   }
+}
+
+/** Whether the trail is this session's; one that names no session yet belongs to whichever asks first. */
+function isOf(before: Trail, session: string): boolean {
+  return before.session === null || before.session === session
 }
 
 async function readTrail($: EngineInterface): Promise<void> {
@@ -117,15 +147,19 @@ async function readTrail($: EngineInterface): Promise<void> {
     const session = await $.session.id()
     const { sifted, isPartial } = await mainRows($, session)
     const now = await gather($, sifted, await running($))
-    await update($, trail, (before): Trail => ({
-      ...now,
-      session,
-      earlier: before.session === session ? without(before.earlier, now.files) : [],
-      compactions: before.session === session ? before.compactions : 0,
-      isPartial,
-      isFailed: false,
-      readAt: Date.now(),
-    }))
+    await update($, trail, (before): Trail => {
+      const known = isOf(before, session) ? before : NO_TRAIL
+      return {
+        ...now,
+        session,
+        earlier: without(known.earlier, now.files),
+        compactions: known.compactions,
+        isPartial: isPartial || now.isPartial,
+        isEarlierPartial: known.isEarlierPartial,
+        isFailed: false,
+        readAt: Date.now(),
+      }
+    })
   } catch {
     // The last good list stays. The reason is not drawn: an engine's message may name a session or a path.
     await update($, trail, before => ({ ...before, isFailed: true }))
@@ -153,25 +187,66 @@ function refresh($: EngineInterface): Promise<void> {
   })
 }
 
-/** After a compaction: what the rows before it touched and the rows after it no longer hold becomes the earlier trail. */
-function compacted($: EngineInterface, rowsBefore: Sifted, rowsAfter: Sifted): Promise<void> {
+/** The trail after a compaction whose rows could not be read: what was known of the files before it, and a word that some are missing. */
+function missed(before: Trail, session: string | null): Trail {
+  const known = session === null || isOf(before, session) ? before : NO_TRAIL
+  return {
+    ...NO_TRAIL,
+    session: session ?? known.session,
+    earlier: mergeTouches([known.earlier, known.files]),
+    compactions: known.compactions + 1,
+    isEarlierPartial: true,
+    isFailed: true,
+    readAt: known.readAt,
+  }
+}
+
+/**
+ * After a compaction: what the rows before it touched and the rows after it no longer hold becomes the earlier trail.
+ * The rows are looked at in here, never in the hook: the compaction is done, whatever they hold.
+ */
+function compacted($: EngineInterface, rowsBefore: unknown, rowsAfter: unknown): Promise<void> {
   return inTurn(async () => {
-    const session = await $.session.id()
-    const old = await gather($, rowsBefore, [])
-    const now = await gather($, rowsAfter, await running($))
-    await update($, trail, (before): Trail => {
-      const isSame = before.session === session
-      return {
-        ...now,
-        session,
-        earlier: without(mergeTouches([isSame ? before.earlier : [], old.files]), now.files),
-        compactions: (isSame ? before.compactions : 0) + 1,
-        isPartial: false,
-        isFailed: false,
-        readAt: Date.now(),
-      }
-    })
+    const session = await $.session.id().catch(() => null)
+    try {
+      if (session === null) throw new Error('no session id')
+      const old = await gather($, sift(rowsBefore), [])
+      const now = await gather($, sift(rowsAfter), await running($))
+      const isOldPartial = old.isPartial || old.agentsUnread > 0 || old.unreadable > 0
+      await update($, trail, (before): Trail => {
+        const known = isOf(before, session) ? before : NO_TRAIL
+        return {
+          ...now,
+          session,
+          earlier: without(mergeTouches([known.earlier, old.files]), now.files),
+          compactions: known.compactions + 1,
+          isEarlierPartial: known.isEarlierPartial || isOldPartial,
+          isFailed: false,
+          readAt: Date.now(),
+        }
+      })
+    } catch {
+      await update($, trail, before => missed(before, session))
+    }
     if ((await read($, pane)).isOpen) await readLoaded($)
+  })
+}
+
+/**
+ * Whether the engine says, now, that what is drawn stays on this machine. Asked for each drawing and kept nowhere: an
+ * earlier answer says nothing about this drawing. A refusal, an unknown and a slow answer all mean no.
+ */
+function staysHere($: EngineInterface): Promise<boolean> {
+  return new Promise(resolve => {
+    const late = $.clock.after(ANSWER_WITHIN, () => resolve(false))
+    void $.session
+      .usage({ breakdown: 'summary' })
+      .then(usage => isKeptHere(usage.context.breakdown))
+      .catch(() => false)
+      .then(isHere => {
+        late.cancel()
+        resolve(isHere)
+      })
   })
 }
 
@@ -187,9 +262,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'trail' }, async $ => {
     const opened = await $.ui.open({ id: PANE, title: 'Trail', focus: true })
-    // Paths wait for a fresh answer on whether this drawing is stored off the machine.
     await update($, pane, before => ({ ...before, isOpen: true, isReading: true, loaded: null, isLoadedFailed: false }))
-    agentsRead.clear()
+    forgetAgents()
     void refresh($)
     return { text: opened.isPlaced ? 'Trail pane opened.' : 'The trail pane opens once there is room for it.' }
   })
@@ -211,13 +285,15 @@ export const register: Register = on => {
     const done = await next(e)
     // A precomputed summary installs nothing, a sub-agent's compaction is its own, and a skip changed nothing.
     if (e.trigger === 'precompute' || e.agentId !== undefined || done.skip !== undefined) return done
-    void compacted($, sift(e.messages), sift(done.messages))
+    void compacted($, e.messages, done.messages)
     return done
   })
 
   on('session.end', { reason: ['clear', 'resume'] }, async ($, e, next) => {
-    agentsRead.clear()
     await inTurn(async () => {
+      // In here, so that a read still under way cannot fill them again.
+      forgetAgents()
+      copies.clear()
       await update($, trail, () => NO_TRAIL)
       await update($, pane, before => ({ ...before, loaded: null, open: [] }))
     })
@@ -230,21 +306,26 @@ export const register: Register = on => {
     return next({ ...e, props: { ...e.props, modes: [...e.props.modes, segment] } })
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) =>
-    draw(
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const held = await read($, trail)
+    const now = await read($, pane)
+    const isGlance = e.props.placement === 'widget'
+    // The last thing asked before drawing, and only where a path would be drawn.
+    const isPathDrawn = !isGlance && hasPaths(held, now) && (await staysHere($))
+    return draw(
       $.ui.resolve(e),
-      await read($, trail),
-      await read($, pane),
+      held,
+      now,
       {
         refresh: async () => {
-          agentsRead.clear()
+          forgetAgents()
           copies.clear()
           await update($, pane, before => ({ ...before, isReading: true }))
           await refresh($)
         },
         toggle: key => update($, pane, before => ({ ...before, open: before.open.includes(key) ? before.open.filter(one => one !== key) : [...before.open, key] })),
       },
-      { width: e.props.bodyColumns, isGlance: e.props.placement === 'widget', now: Date.now() },
-    ),
-  )
+      { width: e.props.bodyColumns, isGlance, isPathDrawn, now: Date.now() },
+    )
+  })
 }

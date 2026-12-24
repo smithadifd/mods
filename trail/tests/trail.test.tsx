@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
 
-import type { TrailPane } from '../types'
+import type { Trail, TrailPane } from '../types'
 import { register } from '../hooks/register'
 import { BREAKDOWN, FOOTER, MARKS, PANE, ROWS, SURFACES, TURN, editOf, endTurn, openPane, readOf, row, said, shellOf, use, world } from './engine'
 import type { World } from './engine'
@@ -14,13 +14,36 @@ function kept(is: World): NonNullable<World['trail']> {
   return is.trail
 }
 
-/** Every string the pane draws, in order. */
-async function wordsOf($: Engine, surface: (typeof SURFACES)[number], props: Record<string, unknown> = {}): Promise<string> {
-  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, ...props }, surface })
+const mountPane = ($: Engine, surface: (typeof SURFACES)[number], props: Record<string, unknown> = {}) => $.ui.mount({ ...PANE, props: { ...PANE.props, ...props }, surface })
+
+/** Every string a mounted pane draws, in order. */
+async function wordsIn(ui: Awaited<ReturnType<typeof mountPane>>): Promise<string> {
   const all = (await ui.findAll({ type: 'Text' })).map(one => one.text)
   const buttons = (await ui.findAll({ type: 'Button' })).map(one => one.text)
-  await ui.unmount()
   return [...all, ...buttons].join('\n')
+}
+
+/** Every string the pane draws when it is drawn for the first time. */
+async function wordsOf($: Engine, surface: (typeof SURFACES)[number], props: Record<string, unknown> = {}): Promise<string> {
+  const ui = await mountPane($, surface, props)
+  const words = await wordsIn(ui)
+  await ui.unmount()
+  return words
+}
+
+/** A path of the made-up session, whole or in part. */
+const A_PATH = /\/work|\/srv|\/shared|src\/|guide\//
+
+/** The module's hooks by event, for a test that calls one by itself. */
+function hooksOf(): Map<string, (...of: unknown[]) => Promise<unknown>> {
+  const hooks = new Map<string, (...of: unknown[]) => Promise<unknown>>()
+  const chain = { catch: () => chain }
+  const on = (event: string, ...of: unknown[]): typeof chain => {
+    hooks.set(event, of.at(-1) as never)
+    return chain
+  }
+  register(on as never, {})
+  return hooks
 }
 
 async function footer($: Engine, surface: (typeof SURFACES)[number], modes: string[] = ['focus']): Promise<string> {
@@ -138,10 +161,10 @@ for (const surface of SURFACES) {
         expect(names).toContain('server.ts')
         expect(names).toContain('CLAUDE.md')
         expect(names).toContain('by name only')
-        expect(names).not.toMatch(/\/work|\/srv|\/shared|src\/|guide\//)
+        expect(names).not.toMatch(A_PATH)
       }
 
-      // While a new answer is on its way, the last one no longer counts.
+      // While a new answer is on its way, the last one no longer counts, and the drawing does not wait for ever.
       is.breakdown = BREAKDOWN
       await openPane($, clock)
       expect(await wordsOf($, surface)).toContain('src/server.ts')
@@ -150,9 +173,14 @@ for (const surface of SURFACES) {
         answer = resolve
       })
       await openPane($, clock)
-      const waiting = await wordsOf($, surface)
+      const drawing = wordsOf($, surface)
+      await clock.settle()
+      await clock.advance(1000)
+      const waiting = await drawing
       expect(waiting).toContain('reading…')
-      expect(waiting).not.toMatch(/\/work|\/srv|\/shared|src\/|guide\//)
+      expect(waiting).toContain('Reading…')
+      expect(waiting).toContain('server.ts')
+      expect(waiting).not.toMatch(A_PATH)
       answer()
       await clock.settle()
       expect(await wordsOf($, surface)).toContain('src/server.ts')
@@ -161,9 +189,85 @@ for (const surface of SURFACES) {
       is.isUsageRefused = true
       await openPane($, clock)
       const refused = await wordsOf($, surface)
-      expect(refused).not.toMatch(/\/work|\/srv|\/shared|src\/|guide\//)
+      expect(refused).not.toMatch(A_PATH)
       expect(refused).toContain('did not give its context breakdown')
       expect(refused).not.toContain('session-a')
+    })
+
+    test('an earlier yes draws no path: each drawing asks again, with no turn between', async ($, on) => {
+      const { world: is, clock } = world(on)
+      await openPane($, clock)
+      const ui = await mountPane($, surface)
+      const drawnWhen = async (change: Partial<World>): Promise<string> => {
+        Object.assign(is, { breakdown: BREAKDOWN, isUsageRefused: false, hold: null }, change)
+        const drawn = ui.redraw()
+        await clock.settle()
+        if (is.hold !== null) await clock.advance(1000)
+        await drawn
+        return wordsIn(ui)
+      }
+      const { isPersistedOffBox: _, ...silent } = BREAKDOWN
+      const changes: [string, Partial<World>][] = [
+        ['stored elsewhere', { breakdown: { ...BREAKDOWN, isPersistedOffBox: true } }],
+        ['not said', { breakdown: silent }],
+        ['no breakdown', { breakdown: undefined }],
+        ['refused', { isUsageRefused: true }],
+        ['too slow', { hold: new Promise(() => undefined) }],
+      ]
+      for (const [why, change] of changes) {
+        const before = await drawnWhen({})
+        expect([why, before.includes('src/server.ts'), before.includes('/work/app/CLAUDE.md'), before.includes('by name only')]).toEqual([why, true, true, false])
+        const after = await drawnWhen(change)
+        expect([why, after.match(A_PATH)?.[0]]).toEqual([why, undefined])
+        // The breakdown read earlier is still drawn; only the paths are gone.
+        expect(after).toContain('51k of 200k tokens')
+        expect(after).toContain('server.ts')
+        expect(after).toContain('by name only')
+      }
+      await ui.unmount()
+    })
+
+    test("a sub-agent's list at the engine's limit is said to be partial, and stays so from the cache", async ($, on) => {
+      const rowsOf = (count: number): unknown[] => [...Array.from({ length: count - 1 }, () => said), row(readOf('/work/app/by-helper.ts'))]
+      const { world: is, clock } = world(on, { rows: [row(readOf('/work/app/a.ts'), use('Agent', {}, { agentId: 'helper' }))], agents: { helper: rowsOf(4096) } })
+      await openPane($, clock)
+      expect(await wordsOf($, surface)).toContain('This list may be incomplete: the engine gave only the newest messages.')
+      expect(await footer($, surface)).toContain('trail app 2 files (partial)')
+      is.asked.length = 0
+      await endTurn($, clock)
+      expect(is.asked).not.toContainEqual({ agentId: 'helper' })
+      expect(await wordsOf($, surface)).toContain('This list may be incomplete')
+
+      is.agents.helper = rowsOf(4095)
+      await openPane($, clock)
+      const whole = await wordsOf($, surface)
+      expect(whole).toContain('by-helper.ts')
+      expect(whole).not.toContain('may be incomplete')
+      expect(await footer($, surface)).not.toContain('(partial)')
+    })
+
+    test('a compaction that could not be read is said, and what was known of it stays', async ($, on) => {
+      const { world: is, clock } = world(on, { rows: [row(readOf('/work/app/known.ts'))] })
+      on('session.compact', () => ({ messages: [said] }) as never)
+      await openPane($, clock)
+      expect(await wordsOf($, surface)).not.toContain('before a compaction')
+      is.isIdRefused = true
+      await $.session.compact({ trigger: 'auto', messages: ROWS } as never)
+      await clock.settle()
+      const at = await wordsOf($, surface)
+      expect(at).toContain('Files touched before a compaction may be missing')
+      expect(at).toContain('The latest read failed.')
+      expect(at).not.toContain('No file read or edited')
+
+      // The next read is good, and what the compaction took is missing still.
+      is.isIdRefused = false
+      is.rows = [said]
+      await endTurn($, clock)
+      const later = await wordsOf($, surface)
+      expect(later).toContain('Files touched before a compaction may be missing')
+      expect(later).not.toContain('The latest read failed.')
+      expect(kept(is).earlier.map(one => one.path)).toEqual(['/work/app/known.ts'])
+      expect(kept(is).compactions).toBe(1)
     })
 
     test('no text, result, command or other argument reaches the state or the drawing', async ($, on) => {
@@ -252,17 +356,25 @@ describe('what the mod leaves alone', () => {
     expect(is.asked).toEqual([{ id: 'session-a' }])
     await openPane($, clock)
     expect(is.asked.slice(1)).toEqual([{ id: 'session-a' }, { breakdown: 'summary' }])
+    // A drawing asks once more, in the same form; the glance holds no path, so it asks nothing.
+    is.asked.length = 0
+    await wordsOf($, 'terminal')
+    expect(is.asked).toEqual([{ breakdown: 'summary' }])
+    await wordsOf($, 'desktop', { placement: 'widget' })
+    expect(is.asked).toHaveLength(1)
+  })
+
+  test('a drawing with no path in it asks nothing', async ($, on) => {
+    const { world: is, clock } = world(on, { rows: [], breakdown: undefined })
+    await openPane($, clock)
+    is.asked.length = 0
+    expect(await wordsOf($, 'terminal')).not.toContain('by name only')
+    expect(is.asked).toEqual([])
   })
 
   test('closing the pane is kept, so the breakdown is no longer asked for', async () => {
-    const hooks = new Map<string, (...of: unknown[]) => Promise<unknown>>()
-    const chain = { catch: () => chain }
-    const on = (event: string, ...of: unknown[]): typeof chain => {
-      hooks.set(event, of.at(-1) as never)
-      return chain
-    }
-    register(on as never, {})
-    let pane = { shape: 'pane-1', value: { isOpen: true } as TrailPane }
+    const hooks = hooksOf()
+    let pane = { shape: 'pane-2', value: { isOpen: true } as TrailPane }
     const engine = {
       state: {
         get: () => Promise.resolve({ value: pane, version: 1 }),
@@ -277,7 +389,128 @@ describe('what the mod leaves alone', () => {
   })
 })
 
+describe('a compaction whose rows throw when read', () => {
+  const after = { messages: [said] }
+  /** Runs the hook by itself: rows that throw do not pass between a test and a module any other way. */
+  async function compact(messages: unknown): Promise<Trail | undefined> {
+    const values = new Map<string, unknown>()
+    const engine = {
+      state: {
+        get: ({ key }: { key: string }) => Promise.resolve({ value: values.get(key), version: 1 }),
+        set: ({ key }: { key: string }, value: unknown) => {
+          values.set(key, value)
+          return Promise.resolve({ version: 2, isSet: true })
+        },
+      },
+      session: { id: () => Promise.resolve('session-a'), root: () => Promise.resolve('/work') },
+      agent: { list: () => Promise.resolve([]) },
+      vcs: { detect: () => Promise.resolve(null) },
+    }
+    // The compaction is done: the hook answers what the engine did, whatever the rows hold.
+    expect(await hooksOf().get('session.compact')?.(engine, { trigger: 'auto', messages }, () => Promise.resolve(after))).toBe(after)
+    await new Promise<void>(resolve => {
+      let turns = 200
+      const wait = (): void => {
+        turns -= 1
+        if (turns === 0 || values.has('trail')) resolve()
+        else void Promise.resolve().then(wait)
+      }
+      wait()
+    })
+    return (values.get('trail') as { value: Trail } | undefined)?.value
+  }
+
+  test('one such row is skipped and said, and the others count', async () => {
+    const bad = Object.defineProperty({ role: 'assistant' }, 'toolUses', {
+      get: () => {
+        throw new Error('gone')
+      },
+    })
+    const trail = await compact([row(readOf('/work/app/a.ts')), bad, row(readOf('/work/app/b.ts'))])
+    expect(trail?.earlier.map(one => one.path)).toEqual(['/work/app/a.ts', '/work/app/b.ts'])
+    expect([trail?.isEarlierPartial, trail?.isFailed]).toEqual([true, false])
+  })
+
+  test('a list that throws leaves the hook its answer, and the trail says so', async () => {
+    const list = Object.defineProperty([said], Symbol.iterator, {
+      get: () => {
+        throw new Error('gone')
+      },
+    })
+    const trail = await compact(list)
+    expect([trail?.isEarlierPartial, trail?.isFailed, trail?.compactions]).toEqual([true, true, 1])
+  })
+})
+
 describe('reading the calls', () => {
+  test('a sub-agent that refuses its rows is asked three times, then only after Refresh or a new pane', async ($, on) => {
+    const { world: is, clock } = world(on, { rows: [row(readOf('/work/app/a.ts'), use('Agent', {}, { agentId: 'shy' }))] })
+    const asks = async (turns: number): Promise<number> => {
+      for (let turn = 0; turn < turns; turn += 1) await endTurn($, clock)
+      const count = is.asked.filter(one => (one as { agentId?: string }).agentId === 'shy').length
+      is.asked.length = 0
+      return count
+    }
+    expect(await asks(6)).toBe(3)
+    expect(kept(is).agentsUnread).toBe(1)
+
+    await openPane($, clock)
+    expect(await asks(0)).toBe(1)
+    expect(await asks(6)).toBe(2)
+
+    const ui = await mountPane($, 'terminal')
+    await ui.press({ key: 'refresh' })
+    await ui.unmount()
+    expect(await asks(0)).toBe(1)
+
+    // An answer ends the count: a refusal after it is the first again.
+    is.agents.shy = [row(readOf('/work/app/b.ts'))]
+    expect(await asks(3)).toBe(1)
+    expect(kept(is).agentsUnread).toBe(0)
+    delete is.agents.shy
+    await $.turn.complete({ ...TURN, agentId: 'shy' })
+    expect(await asks(6)).toBe(3)
+  })
+
+  test("a compaction over a sub-agent's cut or refused list says that files may be missing", async ($, on) => {
+    const { world: is, clock } = world(on, { rows: [said], agents: { long: Array.from({ length: 4096 }, () => said) } })
+    on('session.compact', () => ({ messages: [said] }) as never)
+    for (const [agentId, isMissing] of [
+      ['long', true],
+      ['gone', true],
+      ['short', false],
+    ] as const) {
+      is.agents.short = [said]
+      await $.session.compact({ trigger: 'manual', messages: [row(use('Agent', {}, { agentId }))] } as never)
+      await endTurn($, clock)
+      expect([agentId, kept(is).isEarlierPartial, kept(is).isPartial]).toEqual([agentId, isMissing, false])
+      await $.session.end({ reason: 'clear', sessionId: 'session-a', resume: { command: '' } } as never)
+    }
+  })
+
+  test('a compaction that fails before the first read is still said after it', async ($, on) => {
+    const { world: is, clock } = world(on, { isIdRefused: true })
+    on('session.compact', () => ({ messages: [said] }) as never)
+    await $.session.compact({ trigger: 'auto', messages: ROWS } as never)
+    await clock.settle()
+    is.isIdRefused = false
+    await endTurn($, clock)
+    expect([kept(is).session, kept(is).isEarlierPartial, kept(is).compactions]).toEqual(['session-a', true, 1])
+  })
+
+  test('a clear or a resume forgets which repository a folder is in', async ($, on) => {
+    const { world: is, clock } = world(on, { rows: [row(readOf('/lib/kit/index.ts'))] })
+    await endTurn($, clock)
+    for (const reason of ['clear', 'resume'] as const) {
+      is.detected.length = 0
+      await endTurn($, clock)
+      expect(is.detected).toEqual([])
+      await $.session.end({ reason, sessionId: 'session-a', resume: { command: '' } } as never)
+      await endTurn($, clock)
+      expect(is.detected).toEqual(['/lib/kit'])
+    }
+  })
+
   test('sub-agents are read by their ids, and one it cannot read is said', async ($, on) => {
     const { world: is, clock } = world(on, {
       rows: [row(readOf('/work/app/a.ts'), use('Agent', {}, { agentId: 'one' }), use('Agent', {}, { agentId: 'gone' }))],

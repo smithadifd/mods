@@ -18,8 +18,11 @@ export const SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell']
 
 const KIND_ORDER: readonly TrailKind[] = ['read', 'searched', 'edited']
 const LONGEST_PATH = 4096
-/** Control characters and the marks that reorder text: a path or name that holds one is not drawn as it stands. */
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/
+/**
+ * Control characters, the marks that reorder text (the Arabic letter mark among them) and the characters that take no
+ * room (zero-width ones, the byte order mark, the soft hyphen): a path or name that holds one is not drawn as it stands.
+ */
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/
 const EVERY_UNSAFE = new RegExp(UNSAFE.source, 'g')
 
 export const OUTSIDE = 'outside the session folder'
@@ -38,6 +41,7 @@ export const NO_TRAIL: Trail = {
   agentsUnread: 0,
   unplaced: 0,
   isPartial: false,
+  isEarlierPartial: false,
   isFailed: false,
   readAt: null,
 }
@@ -99,7 +103,8 @@ export type Sifted = {
 /**
  * Reads rows as the engine lists them. Of each call it takes the tool's name and, for a file tool, the one field that
  * names a path; beside those, whether the call failed and the id of the sub-agent it started. It never reads a row's
- * text, a result, a command or any other argument. A row or call it does not know is skipped and counted.
+ * text, a result, a command or any other argument. A row or call it does not know, or that throws when read, is skipped
+ * and counted.
  */
 export function sift(rows: unknown): Sifted {
   const touches = new Map<string, RawTouch>()
@@ -108,11 +113,11 @@ export function sift(rows: unknown): Sifted {
   let shell = 0
   let unnamed = 0
   let unreadable = 0
-  for (const row of Array.isArray(rows) ? (rows as unknown[]) : [null]) {
+  const take = (row: unknown): void => {
     const uses = isRecord(row) ? (row.toolUses ?? []) : null
     if (!Array.isArray(uses)) {
       unreadable += 1
-      continue
+      return
     }
     for (const use of uses as unknown[]) {
       const tool = isRecord(use) && typeof use.tool === 'string' ? clean(use.tool) : ''
@@ -135,6 +140,13 @@ export function sift(rows: unknown): Sifted {
       const path = pathOf(isRecord(use.input) ? use.input[named.field] : undefined)
       if (path === null) unnamed += 1
       else put(touches, { path, kinds: [named.kind] })
+    }
+  }
+  for (const row of Array.isArray(rows) ? (rows as unknown[]) : [null]) {
+    try {
+      take(row)
+    } catch {
+      unreadable += 1
     }
   }
   return { touches: [...touches.values()], shell, others: countsOf(others), unnamed, unreadable, agents: [...agents] }

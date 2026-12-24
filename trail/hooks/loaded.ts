@@ -36,9 +36,12 @@ export function loadedOf(breakdown: unknown): TrailLoaded | null {
     servers: serversOf(breakdown.mcpTools),
     agents: heaviest(rows(breakdown.agents).map((one): TrailListed => ({ name: word(one.agentType), source: sourceOf(one.source), tokens: count(one.tokens) }))),
     messages: messagesOf(breakdown.messageBreakdown),
-    // Anything but a plain `false`, an absent field too, counts as stored elsewhere.
-    isOffBox: breakdown.isPersistedOffBox !== false,
   }
+}
+
+/** Whether a breakdown says plainly that what is drawn now stays on this machine. An absent or unknown answer says no. */
+export function isKeptHere(breakdown: unknown): boolean {
+  return isRecord(breakdown) && breakdown.isPersistedOffBox === false
 }
 
 /** The engine's word for where a thing was defined, in plain words. */

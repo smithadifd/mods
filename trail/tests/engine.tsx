@@ -100,6 +100,7 @@ export type World = {
   running: string[]
   breakdown: Record<string, unknown> | undefined
   isUsageRefused: boolean
+  isIdRefused: boolean
   /** While set, the breakdown waits for it. */
   hold: Promise<void> | null
   isDetectRefused: boolean
@@ -117,7 +118,7 @@ const COPIES: readonly { root: string; mainRoot: string }[] = [
 ]
 
 export function world(on: On, more: Partial<World> = {}): { world: World; clock: MockClock } {
-  const is: World = { session: 'session-a', rows: ROWS, newest: [], agents: {}, running: [], breakdown: BREAKDOWN, isUsageRefused: false, hold: null, isDetectRefused: false, asked: [], detected: [], trail: null, ...more }
+  const is: World = { session: 'session-a', rows: ROWS, newest: [], agents: {}, running: [], breakdown: BREAKDOWN, isUsageRefused: false, isIdRefused: false, hold: null, isDetectRefused: false, asked: [], detected: [], trail: null, ...more }
   const clock = mock.clock(on)
   const answer = (value: unknown): never => ({ value }) as never
   on('command.register', () => answer({ command: 'trail' }))
@@ -126,7 +127,10 @@ export function world(on: On, more: Partial<World> = {}): { world: World; clock:
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('session.id', () => answer(is.session))
+  on('session.id', () => {
+    if (is.isIdRefused) throw new Error('refused')
+    return answer(is.session)
+  })
   on('session.root', () => answer('/work'))
   on('session.messages', (_, e) => {
     is.asked.push({ ...e })

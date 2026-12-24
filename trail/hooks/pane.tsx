@@ -10,7 +10,8 @@ type Ui = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>
 /** What a press does; the hooks module implements it. */
 export type Act = { refresh: () => Promise<unknown>; toggle: (key: string) => Promise<unknown> }
 
-export type Frame = { width: number; isGlance: boolean; now: number }
+/** `isPathDrawn` is the engine's word for this one drawing; without it a file is drawn by its name alone. */
+export type Frame = { width: number; isGlance: boolean; isPathDrawn: boolean; now: number }
 
 /** From this width the trail and what is loaded stand side by side. */
 const TWO_COLUMNS = 130
@@ -21,6 +22,11 @@ const FILES_SHOWN = 8
 const EARLIER_SHOWN = 3
 const ROWS_SHOWN = 8
 
+/** Whether a drawing of these would hold a path. */
+export function hasPaths(trail: Trail, pane: TrailPane): boolean {
+  return trail.files.length > 0 || trail.earlier.length > 0 || (pane.loaded !== null && pane.loaded.memory.length > 0)
+}
+
 type Column = { ui: Ui; pane: TrailPane; act: Act; width: number }
 
 export function draw(ui: Ui, trail: Trail, pane: TrailPane, act: Act, frame: Frame): RenderElement {
@@ -29,12 +35,11 @@ export function draw(ui: Ui, trail: Trail, pane: TrailPane, act: Act, frame: Fra
   const isWide = frame.width >= TWO_COLUMNS
   const width = Math.max(NARROWEST, isWide ? Math.floor((frame.width - GAP) / 2) : frame.width)
   const column: Column = { ui, pane, act, width }
-  // Without the engine's plain word that this is not stored elsewhere, a file is drawn by its name alone.
-  const isNamesOnly = pane.loaded?.isOffBox !== false
+  const isNamesOnly = !frame.isPathDrawn
   return (
     <Box flexDirection="column">
       {top(ui, trail, pane, act, frame)}
-      {isNamesOnly && !pane.isReading && (
+      {isNamesOnly && hasPaths(trail, pane) && (
         <Text dimColor wrap="wrap">
           Files are drawn by name only: the engine has not said that this drawing stays on this machine.
         </Text>
@@ -108,7 +113,7 @@ function been(column: Column, trail: Trail, isNamesOnly: boolean): RenderElement
   return (
     <Box flexDirection="column">
       {heading(column.ui, 'Where this session has been', note)}
-      {areas.length === 0 && (
+      {areas.length === 0 && !trail.isFailed && (
         <Text dimColor wrap="wrap">
           {trail.compactions > 0 ? 'No file read or edited since the last compaction.' : 'No file read or edited yet. The trail is read at the end of each turn.'}
         </Text>
@@ -183,7 +188,7 @@ function gaps(column: Column, trail: Trail): RenderElement | false {
   const lines = [
     trail.shell > 0 ? `${plural(trail.shell, 'shell command')} run. The files they touched are not listed.` : '',
     others > 0 ? `${plural(others, 'other tool call')}: ${named(trail)}.` : '',
-    trail.unnamed > 0 ? `${plural(trail.unnamed, 'file call')} named no full path and ${trail.unnamed === 1 ? 'is' : 'are'} not listed.` : '',
+    trail.unnamed > 0 ? `${plural(trail.unnamed, 'file call')} named no full path, or one with hidden characters, and ${trail.unnamed === 1 ? 'is' : 'are'} not listed.` : '',
     trail.agentsUnread > 0 ? `${plural(trail.agentsUnread, 'sub-agent')} could not be read; the files touched there are not listed.` : '',
     trail.unreadable > 0 ? `${plural(trail.unreadable, 'message or call', 'messages or calls')} could not be read and ${trail.unreadable === 1 ? 'was' : 'were'} skipped.` : '',
     trail.unplaced > 0 ? `The repository of ${plural(trail.unplaced, 'folder')} could not be read, so ${trail.unplaced === 1 ? 'it is' : 'they are'} grouped by folder.` : '',
@@ -191,6 +196,7 @@ function gaps(column: Column, trail: Trail): RenderElement | false {
   const warnings = [
     trail.isPartial ? 'This list may be incomplete: the engine gave only the newest messages.' : '',
     trail.isFailed ? 'The latest read failed. This is the last good list.' : '',
+    trail.isEarlierPartial ? 'Files touched before a compaction may be missing: that part could not be read in full.' : '',
   ].filter(one => one !== '')
   if (lines.length + warnings.length === 0) return false
   return (
