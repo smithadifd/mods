@@ -79,7 +79,7 @@ A **question** is one `gh` command. A **full reading** is four: the pull request
 
 The end of a turn is no reason to ask by itself. That the branch was sent is seen with `git` on your folder, every half a minute and at the end of a turn, which asks GitHub nothing. From that moment the older reading is drawn as not known. GitHub can name the old commit for a moment after that, so its answer is believed only once it names the new one, or after ten minutes.
 
-A pull request opened, reviewed or changed on the web is found by the next question, so within 15 minutes, or at once with Refresh.
+A pull request opened on the web is found by the next question, so within 15 minutes. A review or another change on the web is found within 15 minutes too, or 30 when the next question is the one about the workflow runs. Refresh finds either at once.
 
 With the default options, in the first hour of a session:
 
@@ -94,7 +94,7 @@ GitHub allows most accounts 5,000 requests an hour, shared by everything that us
 
 **An old reading is not drawn as current**: after three slow intervals, 45 minutes by default and also with the timer off, the segment and the pane say so instead.
 
-**Sessions on this machine share a reading.** The one that reads puts the result in the mod's own store, under the repository and the branch, with the head and the time; the others draw it with its age and ask nothing. Two that want to read at once make one reading. One that is killed while it reads holds the others up for two minutes at most. A stored reading that does not parse, is for another repository, branch or head, or is too old is dropped, and a session that cannot use the store reads alone. What is stored holds the pull request's title, jobs and reviews, and nothing of your folder or options. It is removed after a day.
+**Sessions on this machine share a reading.** The one that reads puts the result in the mod's own store, under the repository and the branch, with the head and the time; the others draw it with its age and ask nothing. Two that want to read at once make one reading. One that is killed while it reads holds the others up for two minutes at most. A stored reading that does not parse, is for another repository, branch or head, or is too old is dropped, and a session that cannot use the store reads alone. What is stored holds the pull request's title, jobs and reviews, and nothing of your folder or options. A session that reads removes what is more than a day old.
 
 **When GitHub's request limit is used up**, the gate is not known, in every place it is drawn and in every session, and nothing older is shown in its place. The mod then asks nothing, not for Refresh or a merge command either, until the time GitHub names. Without such a time it waits 2 minutes, then 4, then 8, up to an hour. After that it makes a full reading.
 
