@@ -79,6 +79,39 @@ describe('the parser', () => {
     }
   })
 
+  test('takes a folder in every form of a full path: from the root, from a drive, or on a network share', () => {
+    for (const folder of [
+      '/work/garden',
+      'A:\\work',
+      'Z:\\work',
+      'a:\\work',
+      'z:\\work',
+      'A:/work',
+      'z:/work',
+      '\\\\shed\\garden',
+    ]) {
+      expect(parseReading(KEY, { ...FULL, folder })?.folder, folder).toBe(folder)
+    }
+  })
+
+  test('drops a folder that only looks like a full path, or has one behind other text', () => {
+    for (const folder of [
+      'C:',
+      'C:work',
+      '1:\\work',
+      '1:/work',
+      '_:\\work',
+      ':/work',
+      'CC:\\work',
+      '\\work',
+      'see /work/garden',
+      'see C:\\work',
+      'see \\\\shed\\garden',
+    ]) {
+      expect(parseReading(KEY, { ...FULL, folder }), folder).toBeNull()
+    }
+  })
+
   test('drops an activity later than the write', () => {
     expect(parseReading(KEY, { ...FULL, lastActivityAt: NOW + 1 })).toBeNull()
   })
