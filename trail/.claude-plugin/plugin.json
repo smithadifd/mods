@@ -1,0 +1,9 @@
+{
+  "name": "trail",
+  "version": "0.1.0",
+  "description": "A /trail pane and one status segment: what the session has loaded and from where, and which areas of the workspace its files are in. Reads tool names and paths only, and runs no command.",
+  "author": {
+    "name": "Andrew"
+  },
+  "types": "./types/index.d.ts"
+}
