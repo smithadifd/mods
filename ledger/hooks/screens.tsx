@@ -1,6 +1,6 @@
 import type { Elements, RenderElement } from 'claude-code'
 
-import type { AskOption, Decision, Detail, Event, Item, Line, Screen, Spec, TimelineOrder, View } from '../types'
+import type { AskOption, Decision, Detail, Event, Item, Line, ListVerb, Screen, Spec, TimelineOrder, View } from '../types'
 import type { Cli } from './cli'
 import type { Band, ClaimRow, Nav, TicketCheck, TimelineRow } from './model'
 import {
@@ -37,7 +37,9 @@ import {
   headerLine,
   headerOf,
   isRecommended,
+  isUnknown,
   kindColor,
+  leaseEndOf,
   leaseWords,
   linksOf,
   navStep,
@@ -48,7 +50,10 @@ import {
   pageCount,
   pageOf,
   prShort,
+  readClaims,
+  recordedStatus,
   recordsOf,
+  refusalGroups,
   resumeLine,
   reviewsOf,
   rollupOf,
@@ -157,15 +162,21 @@ function idWidthOf(ids: readonly string[]): number {
   return Math.min(16, Math.max(6, ...ids.map(id => id.length)))
 }
 
-/** The whole pane: tabs, then the screen in view; with no database, the quick start alone, never stale rows beneath it. */
-export function draw(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
+/**
+ * The whole pane: tabs, a notice for each read the ledger refused, then the screen in view; with no database, the quick
+ * start alone, never stale rows beneath it. Every screen draws the items through `readClaims`, so `claimed` names one
+ * set on all of them.
+ */
+export function draw(ui: Ui, stored: View, act: Act, frame: Frame): RenderElement {
   const { Box, Text } = ui
+  const view: View = { ...stored, items: stored.isSameRefresh ? readClaims(stored.items, stored.doctor) : stored.items }
   const quick = view.error !== null && isQuickStart(view.error)
   return (
     <Box flexDirection="column">
       {tabs(ui, view, act, frame)}
       {quick && quickStart(ui, view)}
       {!quick && view.error !== null && <Text color="error">{view.error}</Text>}
+      {!quick && view.refused.length > 0 && refusedNotice(ui, view, frame)}
       {!quick && screen(ui, view, act, frame)}
     </Box>
   )
@@ -173,6 +184,31 @@ export function draw(ui: Ui, view: View, act: Act, frame: Frame): RenderElement 
 
 function isQuickStart(error: string): boolean {
   return error.startsWith('no database')
+}
+
+/** The reads the ledger refused, by name and reason, and under each what is missing or from an earlier read. */
+function refusedNotice(ui: Ui, view: View, frame: Frame): RenderElement {
+  const { Box, Text } = ui
+  return (
+    <Box key="refused-notice" flexDirection="column" marginTop={1}>
+      {refusalGroups(view.refused, view.readAt, frame.now).map((group, index) => (
+        <Box key={`refused-${index}`} flexDirection="column">
+          <Text color="error">{group.line}</Text>
+          {group.effects.map(effect => note(ui, `refused-${index}-${effect}`, `  ${effect}`, { dimColor: true }))}
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
+/** What an empty list says: that it is empty, or, when its read never answered, that its rows are not known. */
+function emptyText(view: View, verb: ListVerb, rows: string, empty: string): string {
+  if (!isUnknown(view, verb)) return empty
+  return isRefused(view, verb) ? `Not known: ${rows} could not be read.` : `Not known: ${rows} have not been read yet.`
+}
+
+function isRefused(view: View, verb: ListVerb): boolean {
+  return view.refused.some(one => one.verb === verb)
 }
 
 function screen(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
@@ -275,7 +311,8 @@ function claimSection(ui: Ui, prefix: string, title: string, note: string, rows:
 function home(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
   const { Box, Button, Text } = ui
   const all = view.items
-  if (view.doctor === null && !view.loading && view.error !== null) return <Box />
+  // Nothing was ever read: the notice above says so, and a page of zeros would say something else.
+  if (Object.keys(view.readAt).length === 0 && !view.loading && view.refused.length > 0) return <Box />
   const byType = countsByType(all)
   const largest = byType[0]?.total ?? 0
   const labelWidth = Math.min(12, Math.max(5, ...byType.map(row => row.type.length)))
@@ -325,8 +362,8 @@ function home(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
         </Box>
       )}
 
-      {sectionHeader(ui, 'Items', thousands(all.length))}
-      {all.length === 0 && !view.loading && <Text dimColor>The ledger has no items yet.</Text>}
+      {sectionHeader(ui, 'Items', isUnknown(view, 'query') ? '–' : thousands(all.length))}
+      {all.length === 0 && !view.loading && <Text dimColor>{emptyText(view, 'query', 'the items', 'The ledger has no items yet.')}</Text>}
       {byType.map(row => {
         const length = barLength(row.total, largest, barWidth)
         const present = STATUSES.filter(status => row.counts[status] > 0)
@@ -369,16 +406,16 @@ function home(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
 
       <Box gap={3} marginTop={1} flexWrap="wrap">
         <Button key="tile-ready" plain onPress={() => act.listWith('all', 'ready')}>
-          <Text bold>{String(view.ready.length)}</Text> ready
+          <Text bold>{isUnknown(view, 'ready') ? '–' : String(view.ready.length)}</Text> ready
         </Button>
         <Button key="tile-blocked" plain onPress={() => act.listWith('all', 'blocked')}>
-          <Text bold>{String(counts.blocked)}</Text> blocked
+          <Text bold>{isUnknown(view, 'query') ? '–' : String(counts.blocked)}</Text> blocked
         </Button>
         <Button key="tile-decisions" plain onPress={() => act.listWith('decision', 'open')}>
-          <Text bold>{String(openDecisions)}</Text> open decisions
+          <Text bold>{isUnknown(view, 'query') ? '–' : String(openDecisions)}</Text> open decisions
         </Button>
         <Button key="tile-claimed" plain onPress={() => act.listWith('all', 'claimed')}>
-          <Text bold>{String(counts.claimed)}</Text> claimed
+          <Text bold>{isUnknown(view, 'query') ? '–' : String(counts.claimed)}</Text> claimed
         </Button>
         {expired > 0 && (
           <Button key="tile-expired" plain onPress={() => act.go('needs')}>
@@ -387,11 +424,12 @@ function home(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
         )}
       </Box>
 
+      {view.doctor?.expiredUnread !== undefined && note(ui, 'expired-unread', cut(`Expired claims not known: ${view.doctor.expiredUnread}`, Math.max(20, frame.width - 2)), { color: 'warning' })}
       {claimSection(ui, 'expired', 'Expired claims', 'run to release, in a shell; the pane writes nothing', lapsed)}
       {claimSection(ui, 'stale', 'Stale claims', 'no lease, older than 7 days; run to release, in a shell', stale)}
 
-      {sectionHeader(ui, 'Activity', 'items touched per day, last 30 days')}
-      {(() => {
+      {!isUnknown(view, 'query') && sectionHeader(ui, 'Activity', 'items touched per day, last 30 days')}
+      {!isUnknown(view, 'query') && (() => {
         const caption = `peak ${peak} on ${peakDay} · today ${touches[touches.length - 1] ?? 0}`
         const beside = touches.length + 1 + caption.length <= frame.width
         return (
@@ -432,10 +470,14 @@ function needs(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
   const order = [...found.decisions, ...found.blocked, ...found.claimed].map(one => one.id)
   const idWidth = idWidthOf(order.concat(found.expired.map(one => one.itemId)))
 
+  // Without doctor's word an ended lease cannot be told from a running one, so this block does not claim there is none.
+  const unread = isUnknown(view, 'doctor') ? (isRefused(view, 'doctor') ? 'doctor could not be read' : 'doctor has not been read yet') : view.doctor?.expiredUnread
+  const noExpired = unread === undefined ? 'No claim has outlived its lease.' : `Not known: ${unread}. A claim above may have ended.`
+
   const block = (title: string, rows: Item[], prefix: string, type: string, status: string, empty: string): RenderElement => (
     <Box flexDirection="column">
       {sectionHeader(ui, title, rows.length === 0 ? '' : `${rows.length} · oldest first`)}
-      {rows.length === 0 && <Text dimColor>{empty}</Text>}
+      {rows.length === 0 && <Text dimColor>{emptyText(view, 'query', 'the items', empty)}</Text>}
       {rows.slice(0, limit).map(one => itemRow(ui, one, act, frame, prefix, idWidth, one.status === 'claimed' ? (one.claim ?? one.owner ?? '—') : one.type, order))}
       {rows.length > limit && (
         <Button key={`${prefix}-more`} plain dimColor onPress={() => act.listWith(type, status)}>
@@ -451,7 +493,7 @@ function needs(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
       {block('Blocked', found.blocked, 'blocked', 'all', 'blocked', 'Nothing is blocked.')}
       {block('Claimed', found.claimed, 'claimed', 'all', 'claimed', 'Nothing is claimed.')}
       {sectionHeader(ui, 'Expired claims', found.expired.length === 0 ? '' : String(found.expired.length))}
-      {found.expired.length === 0 && <Text dimColor>No claim has outlived its lease.</Text>}
+      {found.expired.length === 0 && <Text dimColor>{noExpired}</Text>}
       {found.expired.map(one => (
         <Button key={`expired-${one.itemId}`} plain onPress={() => act.openItem(one.itemId, found.expired.map(each => each.itemId))}>
           <Text color="error">✖</Text> {fit(one.itemId, idWidth)} <Text dimColor>{one.holder}</Text> lease ended {one.expiresAt === '' ? '' : ageOf(one.expiresAt, frame.now)} ago
@@ -499,7 +541,7 @@ function items(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
         {pages > 1 && <Button key="next" label="Next" hotkey="j" onPress={() => act.page(1)} />}
         {pages > 1 && <Button key="prev" label="Prev" hotkey="k" onPress={() => act.page(-1)} />}
       </Box>
-      {list.length === 0 && <Text dimColor>No items match.</Text>}
+      {list.length === 0 && <Text dimColor>{view.statusFilter === 'ready' && isUnknown(view, 'ready') ? emptyText(view, 'ready', 'the ready items', '') : emptyText(view, 'query', 'the items', 'No items match.')}</Text>}
       {shown.map(row =>
         row.kind === 'fold' ? (
           note(ui, `fold-${row.anchorId}`, `${'  '.repeat(Math.min(row.depth, 4))}and ${row.closed} closed`, { dimColor: true })
@@ -535,7 +577,7 @@ function seats(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
           Unclaimed items are in Items
         </Button>
       </Box>
-      {order.length === 0 && <Text dimColor>Nothing is claimed.</Text>}
+      {order.length === 0 && <Text dimColor>{emptyText(view, 'query', 'the items', 'Nothing is claimed.')}</Text>}
       {grouped.seats.map((group, index) => (
         <Box key={`seat-${index}`} flexDirection="column">
           {sectionHeader(ui, cut(group.seat, Math.max(10, frame.width - 8)), String(group.items.length), `seat-heading-${index}`)}
@@ -700,7 +742,7 @@ function blockerRows(ui: Ui, view: View, d: Detail, act: Act, frame: Frame, band
 
 function nowSection(ui: Ui, view: View, d: Detail, act: Act, frame: Frame, band: Band): RenderElement {
   const { Box, Text } = ui
-  const lease = d.eventsError === null ? leaseWords(headerOf(d.events, d.status).leaseEnds, frame.now) : null
+  const lease = d.eventsError === null ? leaseWords(leaseEndOf(d, frame.now), frame.now) : null
   return (
     <Box key="now" flexDirection="column">
       {sectionHeader(ui, 'Now', '', `${SECTION_KEY_PREFIX}now`)}
@@ -1268,14 +1310,17 @@ function strip(ui: Ui, d: Detail, act: Act): RenderElement {
   )
 }
 
-function itemHeader(ui: Ui, d: Detail, band: Band): RenderElement {
+function itemHeader(ui: Ui, d: Detail, band: Band, now: number): RenderElement {
   const { Box, Text } = ui
+  // A ledger before 0.7.0 still calls an ended claim claimed; that claim's lease, from the item's own events, says otherwise.
+  const hasEnded = d.eventsError === null && leaseWords(leaseEndOf(d, now), now)?.ended === true
+  const status = hasEnded ? 'open' : d.status
   const fields = [
     <Text key="id" bold>
       {d.id}
     </Text>,
-    <Text key="status" color={statusColor(d.status)}>
-      {statusGlyph(d.status)} {d.status}
+    <Text key="status" color={statusColor(status)}>
+      {statusGlyph(status)} {status}
     </Text>,
     <Text key="type" dimColor>
       {d.type}
@@ -1319,6 +1364,7 @@ function item(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
   const next = navStep(nav, 1)
   const links = d !== null && d.eventsError === null ? linksOf(d.events) : []
   const open = firstOpenable(links)
+  const origin = d !== null && d.eventsError === null ? headerLine({ ...headerOf(d.events, recordedStatus(d)), leaseEnds: leaseEndOf(d, frame.now) }) : ''
   let leading = 0
   if (d !== null) {
     leading = 14 + childrenOf(d.id, view.items).length + 6 * d.questions.length + d.blockers.length + (d.eventsError === null ? electionsOf(d.events).length * 4 + recordsOf(d.events).length * 5 + links.length + 6 : 0)
@@ -1339,9 +1385,9 @@ function item(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
       {d !== null && strip(ui, d, act)}
       {d !== null && (
         <Box flexDirection="column">
-          {itemHeader(body, d, band)}
+          {itemHeader(body, d, band, frame.now)}
           <body.Text>{d.title}</body.Text>
-          {d.eventsError === null && headerLine(headerOf(d.events, d.status)) !== '' && <body.Text dimColor>{headerLine(headerOf(d.events, d.status))}</body.Text>}
+          {origin !== '' && <body.Text dimColor>{origin}</body.Text>}
           {nowSection(body, view, d, act, frame, band)}
           {d.eventsError !== null && eventsFailed(body, d)}
           {childrenSection(body, view, d, act, frame, band)}
@@ -1386,7 +1432,7 @@ function decisions(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
         {pages > 1 && <Button key="next" label="Next" hotkey="j" onPress={() => act.page(1)} />}
         {pages > 1 && <Button key="prev" label="Prev" hotkey="k" onPress={() => act.page(-1)} />}
       </Box>
-      {list.length === 0 && <Text dimColor>No decision records yet.</Text>}
+      {list.length === 0 && <Text dimColor>{emptyText(view, 'decisions', 'the decision records', 'No decision records yet.')}</Text>}
       {shown.map(one => decisionRow(ui, one, view, act, frame, idWidth, effectWidth, narrow, list.map(each => each.itemId)))}
     </Box>
   )
