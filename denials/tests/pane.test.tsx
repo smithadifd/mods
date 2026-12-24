@@ -670,7 +670,7 @@ describe('a save whose entry changes between its read and its write', () => {
   }
 })
 
-test('a save whose fifth try misses only after its limit says nothing, for newer saves have run since', async ($, on) => {
+for (const answer of ['misses', 'is refused']) test(`a save whose fifth try ${answer} only after its limit says nothing, for newer saves have run since`, async ($, on) => {
   const { clock, held, lines, put } = engine(on)
   await start($)
   await check($, 'rm notes.txt')
@@ -684,6 +684,7 @@ test('a save whose fifth try misses only after its limit says nothing, for newer
     if (tries === 5) {
       tell()
       await slow.hold()
+      if (answer === 'is refused') throw new Error('refused')
     }
     put(SESSION, { ...ZERO, at: 0 })
   }
@@ -694,6 +695,89 @@ test('a save whose fifth try misses only after its limit says nothing, for newer
   await clock.settle()
   expect(tries).toBe(5)
   expect(lines).toEqual([])
+})
+
+describe('an unchanged tally that another process of the session has written over', () => {
+  const now = 100 * DAY
+  const saves = [["the session's end", endSession, 60_000], ["a turn's end more than a day later", endTurn, DAY + 1]] as const
+  for (const [name, save, ms] of saves) {
+    test(`${name}: the higher counts stand, with the present time`, async ($, on) => {
+      const { clock, put, stored } = engine(on, {}, now)
+      await start($)
+      await check($, 'rm notes.txt')
+      await endTurn($)
+      await clock.settle()
+      const higher = { denied: 7, asked: 2, unattended: 1, byTool: [{ tool: 'Bash', denied: 7, asked: 2 }], deniedBy: [{ by: 'rule', count: 7 }] }
+      put(SESSION, { ...higher, at: now })
+      await clock.advance(ms)
+      await save($)
+      await clock.settle()
+      expect(stored.get(SESSION)).toEqual({ ...higher, at: now + ms })
+    })
+
+    test(`${name}: an entry this version cannot read stays as it is`, async ($, on) => {
+      const { clock, lines, put, stored, writes } = engine(on, {}, now)
+      await start($)
+      await check($, 'rm notes.txt')
+      await endTurn($)
+      await clock.settle()
+      const newer = { version: 9, total: 12 }
+      put(SESSION, newer)
+      await clock.advance(ms)
+      await save($)
+      await clock.settle()
+      expect(stored.get(SESSION)).toEqual(newer)
+      expect(writes).toEqual([SESSION])
+      expect(lines).toEqual([])
+    })
+  }
+})
+
+describe('a store that refuses with an error', () => {
+  const refuse = (): never => {
+    throw new Error('refused')
+  }
+
+  for (const call of ['get', 'set'] as const) {
+    test(`one refused ${call} is tried again, and nothing is said`, async ($, on) => {
+      const { clock, held, lines, stored } = engine(on)
+      await start($)
+      await check($, 'rm notes.txt')
+      await clock.settle()
+      let refused = 0
+      held[call] = async () => {
+        if (refused > 0) return
+        refused += 1
+        refuse()
+      }
+      await endTurn($)
+      await clock.settle()
+      expect(refused).toBe(1)
+      expect(stored.get(SESSION)).toMatchObject({ denied: 1 })
+      expect(lines).toEqual([])
+    })
+  }
+
+  test('one that refuses everything is told of once in three turns and once at the end, and the verdicts stand', async ($, on) => {
+    const { clock, held, lines, writes } = engine(on)
+    await start($)
+    await check($, 'ls')
+    await clock.settle()
+    held.get = async () => refuse()
+    held.set = async () => refuse()
+    for (let turn = 0; turn < 3; turn += 1) {
+      expect(await check($, 'rm notes.txt')).toEqual({ decision: 'deny', rule: 'Bash(rm:*)', reason: 'Removing files is off here.' })
+      expect(await check($, 'git commit')).toEqual({ decision: 'ask', reason: 'Commits are asked about.' })
+      expect(await check($, 'ls')).toEqual({ decision: 'allow' })
+      expect(await endTurn($)).toEqual({ text: 'Done.' })
+      await clock.settle()
+      expect(lines).toHaveLength(1)
+    }
+    // The clock stands still, so an end that waited for its limit would never come back.
+    expect(await endSession($)).toEqual({ sessionId: SESSION })
+    expect(lines).toHaveLength(2)
+    expect(writes).toEqual([])
+  })
 })
 
 describe('the end of a session, with a cleanup at work', () => {

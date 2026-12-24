@@ -16,10 +16,10 @@ const READ_MS = 2_000
 const END_MS = 1_000
 /** An unchanged tally is written again at a turn's end once it is older than this, so the cleanup, which goes by the time, can tell its session is running. */
 const FRESH_MS = 24 * 60 * 60 * 1000
-/** How often one save is tried. A try misses when the entry's version has changed since it was read. */
+/** How often one save is tried. A try misses when the entry's version has changed since it was read, or when the store refuses the read or the write. */
 const TRIES = 5
 /** Shown when every try missed. */
-const MISSED = "This session's tally was not stored: its entry in the store kept changing."
+const MISSED = "This session's tally was not stored: its entry in the store kept changing, or the store refused it."
 
 // Change the tag when DenialsLog's fields change: it declines what an earlier version stored.
 const log = atom({ plugin: 'denials', key: 'log' } as const, emptyLog(null), { shape: 'log-1' })
@@ -59,13 +59,17 @@ function count($: EngineInterface, note: Note | null): void {
   })
 }
 
-/** What this copy of the mod wrote last: the session's id, then its counts. */
+/** What this copy of the mod counted when it last wrote: the session's id, then its counts. */
 let written = ''
+/** The session whose turns have given the note already. */
+let told = ''
 
 /**
  * Puts the session's counts, and nothing of any call, in the shared store under the session's id.
  *
- * The last save of a session always writes: an entry left with its old time could go to another session's cleanup.
+ * The last save of a session writes also when nothing changed: an entry left with its old time could go to another
+ * session's cleanup. Counts that are the ones this copy wrote last never replace the stored ones, which another process
+ * of the same session may have raised: only the time is renewed.
  */
 function save($: EngineInterface, isLast: boolean): void {
   later($, async isLate => {
@@ -75,24 +79,33 @@ function save($: EngineInterface, isLast: boolean): void {
     const counts = tally(held)
     const text = sessionId + JSON.stringify(counts)
     if (counts.denied + counts.asked === 0 && !written.startsWith(sessionId)) return
-    if (text === written && !isLast) {
-      // Another session's cleanup, or a person, may have removed the entry.
-      const at = parseStored(await $.store.get(sessionId))?.at ?? null
-      if (at !== null && (await $.clock.now()) - at <= FRESH_MS) return
-    }
     // A try can meet a cleanup, or a write of ours that landed after its limit, and that one is older.
     for (let tries = 0; tries < TRIES; tries += 1) {
-      const own = await $.store.get(sessionId, { isVersioned: true })
-      const stored: DenialsStored = { ...counts, at: await $.clock.now() }
-      if (isLate()) return
-      const { isSet } = await $.store.set(sessionId, stored, { ifVersion: own.version })
-      if (isLate()) return
-      if (!isSet) continue
-      written = text
-      // The store grew by one session, so this is the time to see whether it holds too many.
-      if (own.value === undefined) later($, isTidyLate => tidy($, sessionId, isTidyLate))
-      return
+      try {
+        const own = await $.store.get(sessionId, { isVersioned: true })
+        const now = await $.clock.now()
+        if (isLate()) return
+        let stored: DenialsStored = { ...counts, at: now }
+        // Another session's cleanup, or a person, may have removed the entry; then the counts go in again.
+        if (text === written && own.value !== undefined) {
+          const kept = parseStored(own.value)
+          if (kept === null || (!isLast && kept.at !== null && now - kept.at <= FRESH_MS)) return
+          stored = { ...kept.counts, at: now }
+        }
+        const { isSet } = await $.store.set(sessionId, stored, { ifVersion: own.version })
+        if (isLate()) return
+        if (!isSet) continue
+        written = text
+        // The store grew by one session, so this is the time to see whether it holds too many.
+        if (own.value === undefined) later($, isTidyLate => tidy($, sessionId, isTidyLate))
+        return
+      } catch {
+        if (isLate()) return
+      }
     }
+    // Once for all the turns of a session, and once more at its end.
+    if (!isLast && told === sessionId) return
+    if (!isLast) told = sessionId
     $.ui.log(MISSED)
   })
 }
