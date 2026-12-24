@@ -30,6 +30,12 @@
       "title": "Refresh every (seconds)",
       "description": "How often the open pane re-reads the ledger. 0 reads only on open and on Refresh.",
       "default": 60
+    },
+    "band": {
+      "type": "boolean",
+      "title": "Band for open asks",
+      "description": "Shows above the prompt how many asks are open and how long the oldest has waited, with one toast when a new one arrives. Read once a minute, by one session for all of them. Off, nothing is read, drawn or shared for it.",
+      "default": true
     }
   }
 }
