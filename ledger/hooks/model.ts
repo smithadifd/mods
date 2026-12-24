@@ -1,5 +1,5 @@
 import type { Cli } from './cli'
-import type { AskOption, Decision, DecisionRecord, Doctor, Election, Event, Item, ItemHeader, LinkRow, ListVerb, Note, Refusal, Review, Screen, Spec, Status, Stop, Tried, View } from '../types'
+import type { AskOption, Decision, DecisionRecord, Detail, Doctor, Election, Event, Item, ItemHeader, LinkRow, ListVerb, Note, Refusal, Review, Screen, Spec, Status, Stop, Tried, View } from '../types'
 
 export const STATUSES: readonly Status[] = ['open', 'claimed', 'blocked', 'closed']
 export const SCREENS: readonly Screen[] = ['home', 'needs', 'items', 'item', 'decisions', 'search']
@@ -468,13 +468,18 @@ export function withoutAnswers(view: View): View {
   }
 }
 
+/** The view without its open item: a pane on the Item screen goes to Items. */
+export function leaveItem(view: View): View {
+  return { ...view, screen: view.screen === 'item' ? 'items' : view.screen, itemId: null }
+}
+
 /**
  * The view as the ledger at `source` may show it: unchanged when that is where it was read, otherwise with nothing of
  * the other ledger left, the open item included. A read refused after the switch is then not known, never the other's.
  */
 export function viewOf(view: View, source: string): View {
   if (view.source === source) return view
-  return { ...withoutAnswers(view), source, screen: view.screen === 'item' ? 'items' : view.screen, itemId: null }
+  return { ...leaveItem(withoutAnswers(view)), source }
 }
 
 /** An item id that is safe to print inside a command: one word, no shell syntax. */
@@ -985,6 +990,22 @@ export function optionsOf(events: readonly Event[], askedEventId: number | null)
     if (text(o.label) !== '') rows.push({ label: text(o.label), description: text(o.description) })
   }
   return rows
+}
+
+/**
+ * When the lease of the claim the card names ends, from the item's events; null when they give no end for it. The card
+ * and the events are two reads, and the item can be claimed anew between them, by the same holder too. So for a card that
+ * says claimed, an ended lease counts only when the card names that claim's event among its sources and shows no progress
+ * (which may be a renewal) from after the events were read. When the two cannot be matched the card stands.
+ */
+export function leaseEndOf(card: Detail, now: number): string | null {
+  const { leaseEnds } = headerOf(card.events, recordedStatus(card))
+  if (card.status !== 'claimed' || leaseWords(leaseEnds, now)?.ended !== true) return leaseEnds
+  const ordered = oldestFirstEvents(card.events)
+  const claim = ordered.filter(one => one.kind === 'item.state').at(-1)
+  const newest = ordered.at(-1)
+  if (claim === undefined || newest === undefined || !card.sourceEventIds.includes(claim.id)) return null
+  return card.progress.some(one => one.eventId !== null && one.eventId > newest.id) ? null : leaseEnds
 }
 
 /** `minted Oct 30 from notes/item.md:69@abc · lease ends Nov 7 14:02`; empty when the log says neither. */

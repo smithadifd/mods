@@ -50,7 +50,10 @@ export function cliFrom(options: Record<string, unknown>): Cli {
   }
 }
 
-/** One string per ledger the pane can be pointed at: the command, the folder it runs in and the database option. */
+/**
+ * One string per ledger the three options can name: the command, the folder it runs in and the database option. With the
+ * folder or the database option empty, the session's own folder or `LEDGER_DB` decides, and a change there is not seen here.
+ */
 export function sourceOf(cli: Cli): string {
   return JSON.stringify([cli.argv, cli.cwd ?? '', cli.db])
 }

@@ -39,6 +39,7 @@ import {
   isRecommended,
   isUnknown,
   kindColor,
+  leaseEndOf,
   leaseWords,
   linksOf,
   navStep,
@@ -741,7 +742,7 @@ function blockerRows(ui: Ui, view: View, d: Detail, act: Act, frame: Frame, band
 
 function nowSection(ui: Ui, view: View, d: Detail, act: Act, frame: Frame, band: Band): RenderElement {
   const { Box, Text } = ui
-  const lease = d.eventsError === null ? leaseWords(headerOf(d.events, recordedStatus(d)).leaseEnds, frame.now) : null
+  const lease = d.eventsError === null ? leaseWords(leaseEndOf(d, frame.now), frame.now) : null
   return (
     <Box key="now" flexDirection="column">
       {sectionHeader(ui, 'Now', '', `${SECTION_KEY_PREFIX}now`)}
@@ -1311,8 +1312,8 @@ function strip(ui: Ui, d: Detail, act: Act): RenderElement {
 
 function itemHeader(ui: Ui, d: Detail, band: Band, now: number): RenderElement {
   const { Box, Text } = ui
-  // A ledger before 0.7.0 still calls an ended claim claimed; its lease, from the item's own events, says otherwise.
-  const hasEnded = d.eventsError === null && leaseWords(headerOf(d.events, d.status).leaseEnds, now)?.ended === true
+  // A ledger before 0.7.0 still calls an ended claim claimed; that claim's lease, from the item's own events, says otherwise.
+  const hasEnded = d.eventsError === null && leaseWords(leaseEndOf(d, now), now)?.ended === true
   const status = hasEnded ? 'open' : d.status
   const fields = [
     <Text key="id" bold>
@@ -1363,6 +1364,7 @@ function item(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
   const next = navStep(nav, 1)
   const links = d !== null && d.eventsError === null ? linksOf(d.events) : []
   const open = firstOpenable(links)
+  const origin = d !== null && d.eventsError === null ? headerLine({ ...headerOf(d.events, recordedStatus(d)), leaseEnds: leaseEndOf(d, frame.now) }) : ''
   let leading = 0
   if (d !== null) {
     leading = 14 + childrenOf(d.id, view.items).length + 6 * d.questions.length + d.blockers.length + (d.eventsError === null ? electionsOf(d.events).length * 4 + recordsOf(d.events).length * 5 + links.length + 6 : 0)
@@ -1385,7 +1387,7 @@ function item(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
         <Box flexDirection="column">
           {itemHeader(body, d, band, frame.now)}
           <body.Text>{d.title}</body.Text>
-          {d.eventsError === null && headerLine(headerOf(d.events, recordedStatus(d))) !== '' && <body.Text dimColor>{headerLine(headerOf(d.events, recordedStatus(d)))}</body.Text>}
+          {origin !== '' && <body.Text dimColor>{origin}</body.Text>}
           {nowSection(body, view, d, act, frame, band)}
           {d.eventsError !== null && eventsFailed(body, d)}
           {childrenSection(body, view, d, act, frame, band)}

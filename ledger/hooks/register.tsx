@@ -20,7 +20,7 @@ import {
   sourceOf,
 } from './cli'
 import type { Cli, Ran, Verb } from './cli'
-import { navBack, navOpen, navStep, parseCommandArgs, scrollArgs, viewOf, withoutAnswers } from './model'
+import { leaveItem, navBack, navOpen, navStep, parseCommandArgs, scrollArgs, viewOf, withoutAnswers } from './model'
 import { draw } from './screens'
 import type { Act, Ui } from './screens'
 
@@ -74,14 +74,18 @@ let loads = 0
 let itemLoads = 0
 let searches = 0
 
-/** Changes the view on the person's word, or as a read starts: from here on it is this ledger's, with nothing of another left in it. */
+/**
+ * The first step of what the person did, or of a refresh: from here on the view is this ledger's, with nothing of another
+ * left in it. Whatever goes on after an await uses `land`: the options may have changed meanwhile, and a second `change`
+ * would turn the view back to the ledger the person has left.
+ */
 async function change($: EngineInterface, cli: Cli, to: (current: View) => View): Promise<void> {
   await update($, view, current => to(viewOf(current, sourceOf(cli))))
 }
 
 /**
- * Puts an answer into the view, unless the view has gone over to another ledger since the read began. A changed option
- * reloads this module, so the counters above cannot tell: only the source kept in the view does. False when dropped.
+ * Puts an answer or a further step into the view, unless the view has gone over to another ledger meanwhile. A changed
+ * option reloads this module, so the counters above cannot tell: only the source kept in the view does. False when dropped.
  */
 async function land($: EngineInterface, cli: Cli, to: (current: View) => View): Promise<boolean> {
   let isLanded = false
@@ -90,6 +94,16 @@ async function land($: EngineInterface, cli: Cli, to: (current: View) => View): 
     return isLanded ? to(current) : current
   })
   return isLanded
+}
+
+/** Whether a load is itself what the person did (`first`), or goes on from an earlier step (`next`). */
+type Step = 'first' | 'next'
+
+/** Begins a load with `change` or `land`, as its step says. False when the view is another ledger's: then nothing is read. */
+async function begin($: EngineInterface, cli: Cli, step: Step, to: (current: View) => View): Promise<boolean> {
+  if (step === 'next') return land($, cli, to)
+  await change($, cli, to)
+  return true
 }
 
 function message(error: unknown): string {
@@ -135,12 +149,12 @@ async function attempt<T>($: EngineInterface, cli: Cli, verb: ListVerb, args: re
  * Re-reads everything the Home, Needs you, Items and Decisions screens draw from. Each read stands alone: one that is
  * refused keeps what it read last from this ledger and is named in the notice, and the others are drawn as they answered.
  * The quick start is only for a database none of the four could read and at least one says is not there; nothing read
- * before is kept then, since the next database at that path is another one.
+ * before is kept then, the open item included, since the next database at that path is another one.
  */
-async function loadAll($: EngineInterface, cli: Cli): Promise<void> {
+async function loadAll($: EngineInterface, cli: Cli, step: Step = 'first'): Promise<void> {
   loads += 1
   const load = loads
-  await change($, cli, current => ({ ...current, loading: true, error: null }))
+  if (!(await begin($, cli, step, current => ({ ...current, loading: true, error: null })))) return
   const [doctor, items, ready, decisions] = await Promise.all([
     attempt($, cli, 'doctor', [], parseDoctor),
     attempt($, cli, 'query', ['--limit', ROW_LIMIT], parseItems),
@@ -166,7 +180,7 @@ async function loadAll($: EngineInterface, cli: Cli): Promise<void> {
     // An item or a search still being read was read from the database that is gone.
     itemLoads += 1
     searches += 1
-    await land($, cli, current => ({ ...withoutAnswers(current), error: reason(missing) }))
+    await land($, cli, current => ({ ...leaveItem(withoutAnswers(current)), error: reason(missing) }))
     return
   }
   await land($, cli, current => ({
@@ -184,10 +198,10 @@ async function loadAll($: EngineInterface, cli: Cli): Promise<void> {
 }
 
 /** Reads one item's card and its log; `false` when the ledger has no such item. An answer nobody waits for any more is `true`. */
-async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boolean> {
+async function loadItem($: EngineInterface, cli: Cli, id: string, step: Step): Promise<boolean> {
   itemLoads += 1
   const load = itemLoads
-  await change($, cli, (current): View => ({
+  const isBegun = await begin($, cli, step, (current): View => ({
     ...current,
     screen: 'item',
     itemId: id,
@@ -198,6 +212,7 @@ async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boole
     itemLoading: true,
     itemError: null,
   }))
+  if (!isBegun) return true
   try {
     // A failed or malformed log must not take the card's own sections down with it, nor pass for an empty log.
     const [card, log] = await Promise.all([
@@ -232,13 +247,14 @@ async function loadItem($: EngineInterface, cli: Cli, id: string): Promise<boole
   }
 }
 
-async function runSearch($: EngineInterface, cli: Cli, words: string): Promise<void> {
+async function runSearch($: EngineInterface, cli: Cli, words: string, step: Step = 'first'): Promise<void> {
   searches += 1
   const search = searches
   const trimmed = words.trim()
-  await change($, cli, (current): View => ({ ...current, screen: 'search', query: trimmed, searched: trimmed === '' ? null : current.searched, loading: trimmed !== '' }))
+  const isBegun = await begin($, cli, step, (current): View => ({ ...current, screen: 'search', query: trimmed, searched: trimmed === '' ? null : current.searched, loading: trimmed !== '' }))
+  if (!isBegun) return
   if (trimmed === '') {
-    await change($, cli, current => ({ ...current, hits: [], loading: false }))
+    await land($, cli, current => ({ ...current, hits: [], loading: false }))
     return
   }
   try {
@@ -274,8 +290,8 @@ function actions($: EngineInterface, cli: Cli): Act {
     refresh: () => {
       void loadAll($, cli)
       void seen().then(current => {
-        if (current.screen === 'item' && current.itemId !== null) void loadItem($, cli, current.itemId)
-        if (current.screen === 'search' && current.query !== '') void runSearch($, cli, current.query)
+        if (current.screen === 'item' && current.itemId !== null) void loadItem($, cli, current.itemId, 'next')
+        if (current.screen === 'search' && current.query !== '') void runSearch($, cli, current.query, 'next')
       })
     },
     openItem: (id, siblings) =>
@@ -284,19 +300,18 @@ function actions($: EngineInterface, cli: Cli): Act {
           const next = navOpen({ screen: current.screen, itemId: current.itemId, history: current.history, siblings: current.siblings }, id, siblings ?? null)
           return { ...current, history: next.history, siblings: next.siblings }
         })
-        await loadItem($, cli, id)
+        await loadItem($, cli, id, 'next')
       })(),
     step: delta =>
       void seen().then(current => {
         const target = navStep({ screen: current.screen, itemId: current.itemId, history: current.history, siblings: current.siblings }, delta)
-        if (target !== null) void loadItem($, cli, target)
+        if (target !== null) void loadItem($, cli, target, 'next')
       }),
     historyBack: () =>
       void seen().then(async current => {
         const back = navBack({ screen: current.screen, itemId: current.itemId, history: current.history, siblings: current.siblings })
         if (back === null) return
-        await change($, cli, (now): View => ({ ...now, history: back.history }))
-        await loadItem($, cli, back.id)
+        if (await land($, cli, (now): View => ({ ...now, history: back.history }))) await loadItem($, cli, back.id, 'next')
       }),
     jump: async key => {
       const moved = await $.ui.scroll(scrollArgs(PANE, key))
@@ -348,7 +363,7 @@ export const register: Register = (on, options) => {
         const current = viewOf(await read($, view), sourceOf(cli))
         // A re-read would redraw the search field under the person's typing.
         if (!current.isOpen || current.loading || current.screen === 'search') return
-        await loadAll($, cli)
+        await loadAll($, cli, 'next')
       })
     }
     // A changed option reloads the module over the view it kept: a pane left open on another ledger reads this one now.
@@ -361,19 +376,19 @@ export const register: Register = (on, options) => {
     const asked = parseCommandArgs(e.args)
     const opened = await $.ui.open({ id: PANE, title: 'Ledger', focus: true })
     await change($, cli, current => ({ ...current, isOpen: true }))
-    void loadAll($, cli)
+    void loadAll($, cli, 'next')
     if ('id' in asked) {
-      await change($, cli, (current): View => ({ ...current, history: [], siblings: [] }))
-      void loadItem($, cli, asked.id).then(found => {
+      await land($, cli, (current): View => ({ ...current, history: [], siblings: [] }))
+      void loadItem($, cli, asked.id, 'next').then(found => {
         // One word that names no item is a search for it.
-        if (!found) void runSearch($, cli, asked.id)
+        if (!found) void runSearch($, cli, asked.id, 'next')
       })
     } else if ('query' in asked) {
-      void runSearch($, cli, asked.query)
+      void runSearch($, cli, asked.query, 'next')
     } else if ('status' in asked) {
-      await change($, cli, (current): View => ({ ...current, screen: 'items', typeFilter: 'all', statusFilter: asked.status, page: 0 }))
+      await land($, cli, (current): View => ({ ...current, screen: 'items', typeFilter: 'all', statusFilter: asked.status, page: 0 }))
     } else {
-      await change($, cli, current => ({ ...current, screen: asked.screen }))
+      await land($, cli, current => ({ ...current, screen: asked.screen }))
     }
     return { text: opened.isPlaced ? 'Ledger pane opened.' : `Ledger pane is waiting: ${opened.reason}` }
   })
