@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { DenialsLog, DenialsStored } from '../types'
+import type { DenialsLog, DenialsStored, DenialsTally } from '../types'
 import { NOTHING, apply, checked, emptyLog, judged, judging, parseStored, segment, tally } from './model'
 import type { Note } from './model'
 import { drained, later, settles } from './queue'
@@ -24,6 +24,16 @@ const MISSED = "This session's tally was not stored: its entry in the store kept
 // Change the tag when DenialsLog's fields change: it declines what an earlier version stored.
 const log = atom({ plugin: 'denials', key: 'log' } as const, emptyLog(null), { shape: 'log-1' })
 
+/** What this copy of the mod counted when it last wrote, or took over from the store at its start: see `mark`. */
+let written = ''
+/** The session whose turns have given the note already. */
+let told = ''
+
+/** A session's id and its counts in one text, to tell whether they have changed. */
+function mark(sessionId: string, counts: DenialsTally): string {
+  return sessionId + JSON.stringify(counts)
+}
+
 /** What the session had stored before a restart. A store that fails or does not answer in time says nothing, and is then not written to. */
 async function before($: EngineInterface, sessionId: string): Promise<DenialsLog> {
   try {
@@ -32,7 +42,10 @@ async function before($: EngineInterface, sessionId: string): Promise<DenialsLog
     if (!isRead) return emptyLog(sessionId, NOTHING, false)
     if (stored === undefined) return emptyLog(sessionId)
     const earlier = parseStored(stored)
-    return emptyLog(sessionId, earlier?.counts ?? NOTHING, earlier !== null)
+    if (earlier === null) return emptyLog(sessionId, NOTHING, false)
+    const taken = emptyLog(sessionId, earlier.counts)
+    written = mark(sessionId, tally(taken))
+    return taken
   } catch {
     return emptyLog(sessionId, NOTHING, false)
   }
@@ -59,17 +72,12 @@ function count($: EngineInterface, note: Note | null): void {
   })
 }
 
-/** What this copy of the mod counted when it last wrote: the session's id, then its counts. */
-let written = ''
-/** The session whose turns have given the note already. */
-let told = ''
-
 /**
  * Puts the session's counts, and nothing of any call, in the shared store under the session's id.
  *
  * The last save of a session writes also when nothing changed: an entry left with its old time could go to another
- * session's cleanup. Counts that are the ones this copy wrote last never replace the stored ones, which another process
- * of the same session may have raised: only the time is renewed.
+ * session's cleanup. Counts that are the ones this copy wrote last, or took over at its start, never replace the stored
+ * ones, which another process of the same session may have raised: only the time is renewed.
  */
 function save($: EngineInterface, isLast: boolean): void {
   later($, async isLate => {
@@ -77,7 +85,7 @@ function save($: EngineInterface, isLast: boolean): void {
     const { sessionId } = held
     if (sessionId === null || !held.canStore) return
     const counts = tally(held)
-    const text = sessionId + JSON.stringify(counts)
+    const text = mark(sessionId, counts)
     if (counts.denied + counts.asked === 0 && !written.startsWith(sessionId)) return
     // A try can meet a cleanup, or a write of ours that landed after its limit, and that one is older.
     for (let tries = 0; tries < TRIES; tries += 1) {

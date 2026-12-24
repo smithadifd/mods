@@ -733,6 +733,47 @@ describe('an unchanged tally that another process of the session has written ove
   }
 })
 
+describe('a session restarted under the same id', () => {
+  const now = 100 * DAY
+  // Not in the order the mod sorts tools in, as another version may have stored them.
+  const earlier = {
+    denied: 4,
+    asked: 2,
+    unattended: 0,
+    byTool: [{ tool: 'Edit', denied: 1, asked: 0 }, { tool: 'Bash', denied: 3, asked: 2 }],
+    deniedBy: [{ by: 'rule', count: 4 }],
+  }
+
+  test('that counts nothing new keeps what another process stored meanwhile, with the present time', async ($, on) => {
+    const { clock, put, stored } = engine(on, { [SESSION]: { ...earlier, at: now - DAY } }, now)
+    await start($)
+    await clock.settle()
+    const higher = { ...earlier, denied: 9, deniedBy: [{ by: 'rule', count: 9 }] }
+    put(SESSION, { ...higher, at: now })
+    await clock.advance(60_000)
+    await endSession($)
+    expect(stored.get(SESSION)).toEqual({ ...higher, at: now + 60_000 })
+  })
+
+  test('that counts nothing new stores its counts again when the entry is gone', async ($, on) => {
+    const { clock, stored } = engine(on, { [SESSION]: { ...earlier, at: now - DAY } }, now)
+    await start($)
+    await clock.settle()
+    stored.delete(SESSION)
+    await endSession($)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 4, asked: 2, at: now })
+  })
+
+  test('that counts one more call stores it', async ($, on) => {
+    const { clock, stored } = engine(on, { [SESSION]: { ...earlier, at: now - 1 } }, now)
+    await start($)
+    await check($, 'rm notes.txt')
+    await clock.settle()
+    await endSession($)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 5, asked: 2, at: now })
+  })
+})
+
 describe('a store that refuses with an error', () => {
   const refuse = (): never => {
     throw new Error('refused')
