@@ -670,6 +670,32 @@ describe('a save whose entry changes between its read and its write', () => {
   }
 })
 
+test('a save whose fifth try misses only after its limit says nothing, for newer saves have run since', async ($, on) => {
+  const { clock, held, lines, put } = engine(on)
+  await start($)
+  await check($, 'rm notes.txt')
+  await clock.settle()
+  const slow = once()
+  let tell: () => void = () => undefined
+  const isReached = new Promise<void>(done => { tell = done })
+  let tries = 0
+  held.set = async () => {
+    tries += 1
+    if (tries === 5) {
+      tell()
+      await slow.hold()
+    }
+    put(SESSION, { ...ZERO, at: 0 })
+  }
+  await endTurn($)
+  await isReached
+  await clock.advance(5_000)
+  slow.release()
+  await clock.settle()
+  expect(tries).toBe(5)
+  expect(lines).toEqual([])
+})
+
 describe('the end of a session, with a cleanup at work', () => {
   const now = 100 * DAY
   const later = now + 31 * DAY
