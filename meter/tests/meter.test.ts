@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { contextTone, isEmpty, linesFrom, paceOf, passedLine, planTone, toReading, zoneOf } from '../hooks/meter'
-import { bandText, compact, contextText, footerSegments, planText, span, statusText, toastText } from '../hooks/text'
-import type { Reading } from '../types'
+import { drawnWidth, printedWidth } from '../hooks/draw'
+import { contextTone, isChanged, linesFrom, nextSent, paceOf, passedLine, planTone, rankOf, toReading, zoneOf } from '../hooks/meter'
+import { bandText, compact, contextText, costText, meterSegments, modelName, modelText, planText, roomIn, span, toastText, widthOf } from '../hooks/text'
+import type { Reading, Sent, Setting } from '../types'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2030-01-15T12:00:00.000Z')
@@ -11,7 +12,13 @@ const LINES = { handoff: 300_000, limit: 360_000 }
 const at = (ms: number) => new Date(NOW + ms).toISOString()
 
 function reading(tokens: number | null, window = 1_000_000): Reading {
-  return { tokens, window, planWindows: [], costUsd: null }
+  return { tokens, window, planWindows: [], costUsd: null, hasUnknownPrice: false }
+}
+
+const HIGH: Setting = { model: 'claude-sample-4-2', effort: 'high' }
+
+function sentAs(now: Setting, before: Setting = now): Sent {
+  return { turnId: 'turn-1', now, before }
 }
 
 describe('options', () => {
@@ -39,7 +46,7 @@ describe('the reading', () => {
       toReading({
         context: { tokens: 40_000, window: 200_000, percent: 20 },
         rateLimits: [{ kind: 'five_hour', percentUsed: 12.5, resetsAt: at(HOUR) }, { kind: 'spend_limit', percentUsed: 3 }],
-        cost: { usd: 1.25 },
+        cost: { usd: 1.25, hasUnknownPrice: true },
       }),
     ).toEqual({
       tokens: 40_000,
@@ -49,14 +56,46 @@ describe('the reading', () => {
         { kind: 'spend_limit', percentUsed: 3, resetsAt: null },
       ],
       costUsd: 1.25,
+      hasUnknownPrice: true,
     })
     expect(toReading({ context: { window: 200_000 }, rateLimits: [] })).toEqual(reading(null, 200_000))
+    expect(toReading({ context: { window: 200_000 }, rateLimits: [], cost: { usd: 1 } }).hasUnknownPrice).toBe(false)
+  })
+})
+
+describe('what was sent', () => {
+  const step = (turnId: string, model: string, effort?: 'low' | 'high' | number) =>
+    effort === undefined ? { turnId, model } : { turnId, model, effort }
+
+  test('a session starts with nothing to compare, so its first request is no change', () => {
+    const first = nextSent(null, step('a', 'claude-sample-4-2', 'high'))
+    expect(first).toEqual({ turnId: 'a', now: HIGH, before: HIGH })
+    expect(isChanged(first)).toBe(false)
   })
 
-  test('is empty only with neither a context figure nor a plan window', () => {
-    expect(isEmpty(reading(null))).toBe(true)
-    expect(isEmpty(reading(5000))).toBe(false)
-    expect(isEmpty({ ...reading(null), planWindows: [{ kind: 'five_hour', percentUsed: 1, resetsAt: null }] })).toBe(false)
+  test('a change lasts the turn it came in, over all its requests, and ends with the next turn', () => {
+    const first = nextSent(null, step('a', 'claude-sample-4-2', 'high'))
+    const second = nextSent(first, step('b', 'claude-sample-4-2', 'low'))
+    expect(isChanged(second)).toBe(true)
+    expect(second.before).toEqual(HIGH)
+    // The same request again is the same object, so nothing is written for it.
+    expect(nextSent(second, step('b', 'claude-sample-4-2', 'low'))).toBe(second)
+    const third = nextSent(second, step('c', 'claude-sample-4-2', 'low'))
+    expect(isChanged(third)).toBe(false)
+  })
+
+  test('a change inside a turn is one too, against how the turn before ended', () => {
+    const first = nextSent(null, step('a', 'claude-sample-4-2', 'high'))
+    const fellBack = nextSent(first, step('a', 'claude-other-3', 'high'))
+    expect(isChanged(fellBack)).toBe(true)
+    expect(fellBack.before).toEqual(HIGH)
+    expect(isChanged(nextSent(fellBack, step('a', 'claude-sample-4-2', 'high')))).toBe(false)
+    expect(isChanged(nextSent(fellBack, step('b', 'claude-other-3', 'high')))).toBe(false)
+  })
+
+  test('no effort is kept as none, and a number as a number', () => {
+    expect(nextSent(null, step('a', 'claude-plain-1')).now).toEqual({ model: 'claude-plain-1', effort: null })
+    expect(nextSent(null, step('a', 'claude-plain-1', 40)).now.effort).toBe(40)
   })
 })
 
@@ -77,6 +116,10 @@ describe('zones and pace', () => {
     expect(passedLine(reading(360_000), LINES)).toBe('limit')
     expect(passedLine(reading(null), LINES)).toBe(null)
     expect(passedLine(reading(300_000, 300_000), LINES)).toBe(null)
+  })
+
+  test('the limit is above the handoff line, and both above none', () => {
+    expect([rankOf(null), rankOf('handoff'), rankOf('limit')]).toEqual([0, 1, 2])
   })
 
   test('pace compares used with elapsed', () => {
@@ -135,36 +178,81 @@ describe('texts', () => {
   })
 
   test('the context names the line it is heading for, or the window when that is small', () => {
-    expect(contextText(reading(182_000), LINES)).toBe('ctx 182k, handoff at 300k')
-    expect(contextText(reading(312_000), LINES)).toBe('ctx 312k, past handoff line, limit 360k')
-    expect(contextText(reading(372_000), LINES)).toBe('ctx 372k, PAST LIMIT 360k')
-    expect(contextText(reading(150_000, 200_000), LINES)).toBe('ctx 150k/200k')
-    expect(contextText(reading(null, 200_000), LINES)).toBe('ctx -/200k')
+    const text = (tokens: number, window?: number) =>
+      [false, true].map(isShort => contextText(tokens, reading(tokens, window), LINES, isShort))
+    expect(text(182_000)).toEqual(['ctx 182k, handoff at 300k', 'ctx 182k/300k'])
+    expect(text(312_000)).toEqual(['ctx 312k, past handoff line, limit 360k', 'ctx 312k past 300k'])
+    expect(text(372_000)).toEqual(['ctx 372k, PAST LIMIT 360k', 'ctx 372k PAST 360k'])
+    expect(text(150_000, 200_000)).toEqual(['ctx 150k/200k', 'ctx 150k/200k'])
   })
 
   test('a plan window reads as its name, use, pace and reset', () => {
     expect(planText({ kind: 'five_hour', percentUsed: 93, resetsAt: at(HOUR) }, NOW)).toBe('5h 93% fast resets 1h00m')
     expect(planText({ kind: 'seven_day', percentUsed: 50, resetsAt: at(24 * HOUR) }, NOW)).toBe('7d 50% spare resets 24h00m')
     expect(planText({ kind: 'five_hour', percentUsed: 40, resetsAt: at(-60_000) }, NOW)).toBe('5h 40% reset due')
-    expect(planText({ kind: 'spend_limit', percentUsed: 12.5, resetsAt: null }, NOW)).toBe('spend 12.5%')
     expect(planText({ kind: 'thirty_day', percentUsed: 7, resetsAt: null }, NOW)).toBe('thirty_day 7%')
   })
 
-  test('the status line is the footer parts and then the cost, marked an estimate', () => {
-    const full: Reading = {
-      tokens: 90_000,
-      window: 1_000_000,
-      planWindows: [
-        { kind: 'five_hour', percentUsed: 42, resetsAt: at(3 * HOUR) },
-        { kind: 'seven_day', percentUsed: 61, resetsAt: null },
-      ],
-      costUsd: 2.5,
-    }
-    const parts = ['ctx 90k, handoff at 300k', '5h 42% resets 3h00m', '7d 61%']
-    expect(footerSegments(full, LINES, NOW).map(one => one.text)).toEqual(parts)
-    expect(statusText(full, LINES, NOW)).toBe([...parts, '$2.50 est.'].join(' · '))
-    expect(statusText({ ...full, costUsd: 0 }, LINES, NOW)).toBe(parts.join(' · '))
-    expect(statusText({ ...full, costUsd: null }, LINES, NOW)).toBe(parts.join(' · '))
+  test('a plan window gives up its reset time and then its pace', () => {
+    const fast = { kind: 'five_hour', percentUsed: 93, resetsAt: at(HOUR) }
+    expect(planText(fast, NOW, 'mid')).toBe('5h 93% fast 1h00m')
+    expect(planText(fast, NOW, 'short')).toBe('5h 93% fast')
+    expect(planText(fast, NOW, 'bare')).toBe('5h 93%')
+    const stale = { kind: 'five_hour', percentUsed: 40, resetsAt: at(-60_000) }
+    expect(planText(stale, NOW, 'mid')).toBe('5h 40% reset due')
+    expect(planText(stale, NOW, 'short')).toBe('5h 40% due')
+  })
+
+  test('a share with a fraction is rounded', () => {
+    expect(planText({ kind: 'spend_limit', percentUsed: 12.5, resetsAt: null }, NOW)).toBe('spend 13%')
+    expect(planText({ kind: 'spend_limit', percentUsed: 23.4, resetsAt: null }, NOW)).toBe('spend 23%')
+  })
+
+  test('a model id reads as a short name, and one of another shape as it is', () => {
+    expect(modelName('claude-sample-4-2')).toBe('sample 4.2')
+    expect(modelName('claude-sample-4-2-20300101')).toBe('sample 4.2')
+    expect(modelName('claude-sample-4-2[1m]')).toBe('sample 4.2')
+    expect(modelName('claude-3-1-sample-latest')).toBe('3.1 sample')
+    expect(modelName('eu.vendor.claude-sample-4-2-20300101-v1:0')).toBe('sample 4.2')
+    expect(modelName('claude-sample-4-2@20300101')).toBe('sample 4.2')
+    expect(modelName('team/house-model')).toBe('house-model')
+    expect(modelName('a-model-with-quite-a-long-name')).toBe('a-model-with-quite-…')
+  })
+
+  test('the effort follows the model, and is left out where none was sent', () => {
+    expect(modelText(sentAs(HIGH))).toBe('sample 4.2 high')
+    expect(modelText(sentAs({ ...HIGH, effort: 40 }))).toBe('sample 4.2 effort 40')
+    expect(modelText(sentAs({ ...HIGH, effort: null }))).toBe('sample 4.2')
+  })
+
+  test('a change says what it was before, or only that it is new where there is no room', () => {
+    const other: Setting = { model: 'claude-other-3', effort: 'low' }
+    expect(modelText(sentAs(HIGH, { ...HIGH, effort: 'low' }))).toBe('sample 4.2 high, was low')
+    expect(modelText(sentAs(HIGH, { ...HIGH, effort: null }))).toBe('sample 4.2 high, was no effort')
+    expect(modelText(sentAs(HIGH, other))).toBe('sample 4.2 high, was other 3 low')
+    expect(modelText(sentAs(HIGH, { ...HIGH, model: 'claude-sample-4-2[1m]' }))).toBe('sample 4.2 high, was claude-sample-4-2[1m]')
+    expect(modelText(sentAs(HIGH, other), true)).toBe('sample 4.2 high, new')
+  })
+
+  test('the cost is always an estimate, at list price beside plan windows', () => {
+    const onPlan = [{ kind: 'five_hour', percentUsed: 10, resetsAt: null }]
+    const cost = (costUsd: number | null, more: Partial<Reading> = {}) =>
+      [false, true].map(isShort => costText({ ...reading(null), costUsd, ...more }, isShort))
+    expect(cost(2.5)).toEqual(['$2.50 est.', '$2.50 est.'])
+    expect(cost(2.5, { planWindows: onPlan })).toEqual(['$2.50 list-price est.', '$2.50 list est.'])
+    expect(cost(0.004)).toEqual(['<$0.01 est.', '<$0.01 est.'])
+    expect(cost(123.4)).toEqual(['$123 est.', '$123 est.'])
+    expect(cost(0)).toEqual([null, null])
+    expect(cost(null)).toEqual([null, null])
+  })
+
+  test('a cost with an unknown price in it is marked', () => {
+    const cost = { ...reading(null), costUsd: 2.5, hasUnknownPrice: true }
+    expect(costText(cost)).toBe('$2.50 est., a price unknown')
+    expect(costText(cost, true)).toBe('$2.50? est.')
+    const onPlan = { ...cost, planWindows: [{ kind: 'five_hour', percentUsed: 10, resetsAt: null }] }
+    expect(costText(onPlan)).toBe('$2.50 list-price est., a price unknown')
+    expect(costText(onPlan, true)).toBe('$2.50? list est.')
   })
 
   test('the band and the toast say which line was passed', () => {
@@ -178,5 +266,88 @@ describe('texts', () => {
     )
     expect(toastText(310_000, 'handoff')).toBe('Context 310k: past the handoff line')
     expect(toastText(370_000, 'limit')).toBe('Context 370k: past the limit')
+  })
+})
+
+describe('fitting the row', () => {
+  const FULL: Reading = {
+    tokens: 182_000,
+    window: 1_000_000,
+    planWindows: [
+      { kind: 'five_hour', percentUsed: 42, resetsAt: at(3 * HOUR) },
+      { kind: 'seven_day', percentUsed: 61, resetsAt: at(52 * HOUR) },
+    ],
+    costUsd: 2.5,
+    hasUnknownPrice: false,
+  }
+  const line = (figures: { reading: Reading | null; sent: Sent | null }, room: number) =>
+    meterSegments(figures, LINES, NOW, room)
+      .map(one => one.text)
+      .join(' · ')
+
+  test('the least useful part goes first as the room shrinks', () => {
+    const steps = [
+      '5h 42% resets 3h00m · 7d 61% resets 2d4h · ctx 182k, handoff at 300k · sample 4.2 high, was low · $2.50 list-price est.',
+      '5h 42% resets 3h00m · 7d 61% resets 2d4h · ctx 182k, handoff at 300k · sample 4.2 high, was low · $2.50 list est.',
+      '5h 42% resets 3h00m · 7d 61% resets 2d4h · ctx 182k/300k · sample 4.2 high, was low · $2.50 list est.',
+      '5h 42% 3h00m · 7d 61% 2d4h · ctx 182k/300k · sample 4.2 high, was low · $2.50 list est.',
+      '5h 42% 3h00m · 7d 61% 2d4h · ctx 182k/300k · sample 4.2 high, new · $2.50 list est.',
+      '5h 42% · 7d 61% · ctx 182k/300k · sample 4.2 high, new · $2.50 list est.',
+      '5h 42% · 7d 61% · ctx 182k/300k · sample 4.2 high, new',
+      '7d 61% · ctx 182k/300k · sample 4.2 high, new',
+      '7d 61% · ctx 182k/300k',
+      'ctx 182k/300k',
+    ]
+    const figures = { reading: FULL, sent: sentAs(HIGH, { ...HIGH, effort: 'low' }) }
+    expect(line(figures, 1000)).toBe(steps[0])
+    steps.forEach((text, index) => {
+      // Each fits exactly, and one column less gives the next.
+      expect(line(figures, text.length)).toBe(text)
+      expect(line(figures, text.length - 1)).toBe(steps[index + 1] ?? text)
+    })
+  })
+
+  test('the pace words go before the model does', () => {
+    const fast = { ...FULL, planWindows: [{ kind: 'five_hour', percentUsed: 93, resetsAt: at(HOUR) }] }
+    const figures = { reading: { ...fast, costUsd: null }, sent: sentAs(HIGH) }
+    expect(line(figures, 45)).toBe('5h 93% fast · ctx 182k/300k · sample 4.2 high')
+    expect(line(figures, 44)).toBe('5h 93% · ctx 182k/300k · sample 4.2 high')
+  })
+
+  test('without plan windows the cost leads and stays until only the context fits', () => {
+    const figures = { reading: { ...FULL, planWindows: [] }, sent: sentAs(HIGH) }
+    expect(line(figures, 1000)).toBe('$2.50 est. · ctx 182k, handoff at 300k · sample 4.2 high')
+    expect(line(figures, 44)).toBe('$2.50 est. · ctx 182k/300k · sample 4.2 high')
+    expect(line(figures, 43)).toBe('$2.50 est. · ctx 182k/300k')
+    expect(line(figures, 20)).toBe('ctx 182k/300k')
+  })
+
+  test('an absent figure draws nothing for its part, and none at all draws nothing', () => {
+    expect(line({ reading: null, sent: null }, 100)).toBe('')
+    expect(line({ reading: reading(null), sent: null }, 100)).toBe('')
+    expect(line({ reading: null, sent: sentAs(HIGH) }, 100)).toBe('sample 4.2 high')
+    expect(line({ reading: { ...FULL, tokens: null, costUsd: null }, sent: null }, 30)).toBe('5h 42% 3h00m · 7d 61% 2d4h')
+  })
+
+  test('the meter takes three quarters of the row, less what is drawn there already', () => {
+    expect([80, 100, 120, 160].map(columns => roomIn(columns, 0))).toEqual([60, 75, 90, 120])
+    expect(roomIn(undefined, 0)).toBe(60)
+    expect(roomIn(80, 10)).toBe(47)
+    expect(widthOf([])).toBe(0)
+  })
+
+  test('a drawing is as wide as its words, and a line of output as what it prints', () => {
+    const tree = {
+      type: 'Box',
+      children: [
+        { type: 'engine', ref: 1 },
+        { type: 'Text', children: ['3 open'] },
+        { type: 'Button', props: { label: 'Go' } },
+      ],
+    }
+    expect(drawnWidth(tree, 5)).toBe(13)
+    expect(printedWidth('')).toBe(0)
+    expect(printedWidth('ab\n\u001b[31mabcd\u001b[0m')).toBe(4)
+    expect(printedWidth('\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007')).toBe(4)
   })
 })

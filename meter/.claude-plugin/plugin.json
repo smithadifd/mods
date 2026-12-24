@@ -1,7 +1,7 @@
 {
   "name": "meter",
   "version": "0.1.0",
-  "description": "A colored meter in the prompt footer for how full the context is and how each plan window is pacing, and a band above the prompt once the context passes a handoff line you set",
+  "description": "A colored meter in the prompt footer for each plan window's pace, how full the context is, the model and effort of the turn and an estimate of the cost, and a band above the prompt once the context passes a handoff line you set",
   "author": {
     "name": "Andrew"
   },
@@ -28,13 +28,13 @@
     "footer": {
       "type": "boolean",
       "title": "Footer meter",
-      "description": "Show the meter in the prompt footer: the context against the handoff line and the limit, and each plan window against its reset, each part in its own color.",
+      "description": "Show the meter in the prompt footer: each plan window against its reset, the context against the handoff line and the limit, the model and effort, and the cost as an estimate, each part in its own color.",
       "default": true
     },
     "statusLine": {
       "type": "boolean",
-      "title": "Status line too",
-      "description": "Also show the meter, with the estimated cost, as a plain status line under the prompt. Claude Code colors that line itself, so its parts cannot take their own colors.",
+      "title": "Status line instead, in the terminal",
+      "description": "In the terminal, draw the meter in the status line under the prompt, after what a status line command of yours prints, and not in the footer. The desktop app has no such line and keeps the footer meter.",
       "default": false
     }
   }
