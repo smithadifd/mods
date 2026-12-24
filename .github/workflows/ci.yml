@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review is not in the default list: without it, marking a draft
+    # ready starts no run on its head.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -19,18 +22,28 @@ jobs:
           node-version: 22
       - name: Install Claude Code
         # The version the mods are built and tested against; bump it with them.
-        run: npm install -g @anthropic-ai/claude-code@2.1.318
+        run: npm install -g @anthropic-ai/claude-code@2.1.357
       - name: Validate the marketplace
         run: claude plugin validate --strict .
       - name: Validate and test each mod
-        # Every mod the marketplace lists. The type-check (tsc -p <mod>) runs on
-        # a developer's machine: the declarations it needs are written beside a
-        # mod only by an interactive session, so a runner has none to check
-        # against.
+        # Every folder at the root that holds a plugin manifest, whether or not
+        # the marketplace lists it yet. One that fails, or none found, fails the
+        # job. The type-check (tsc -p <mod>) runs on a developer's machine: the
+        # declarations it needs are written beside a mod only by an interactive
+        # session, so a runner has none to check against.
         run: |
           set -euo pipefail
-          for mod in $(jq -r '.plugins[].source' .claude-plugin/marketplace.json); do
+          shopt -s nullglob
+          found=0
+          for manifest in ./*/.claude-plugin/plugin.json; do
+            mod=${manifest%/.claude-plugin/plugin.json}
+            found=$((found + 1))
             echo "== $mod"
             claude plugin validate --strict "$mod"
             claude plugin test "$mod"
           done
+          if [ "$found" -eq 0 ]; then
+            echo "no folder at the root holds .claude-plugin/plugin.json" >&2
+            exit 1
+          fi
+          echo "checked $found mod(s)"

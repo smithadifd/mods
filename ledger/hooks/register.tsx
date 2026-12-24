@@ -1,13 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { View } from '../types'
+import type { ListVerb, Refusal, View } from '../types'
 import {
+  LIST_VERBS,
   LedgerError,
   argvFor,
   cliFrom,
   dataOf,
   isMissingDatabase,
+  listData,
   parseCard,
   parseDecisions,
   parseDoctor,
@@ -32,6 +34,8 @@ const EMPTY: View = {
   loading: false,
   error: null,
   loadedAt: null,
+  refused: [],
+  readAt: {},
   doctor: null,
   items: [],
   ready: [],
@@ -60,7 +64,7 @@ const EMPTY: View = {
 }
 
 // Change the tag when View's fields change: it declines what an earlier version stored.
-const view = atom({ plugin: 'ledger', key: 'view' } as const, EMPTY, { shape: 'view-4' })
+const view = atom({ plugin: 'ledger', key: 'view' } as const, EMPTY, { shape: 'view-5' })
 
 // Each load takes a number; a result from an older load than the latest is dropped.
 let loads = 0
@@ -95,33 +99,62 @@ function reason(error: unknown): string {
   return message(error)
 }
 
-/** Re-reads everything the Home, Needs you, Items and Decisions screens draw from. */
+type Answer<T> = { ok: true; value: T } | { ok: false; error: unknown }
+
+/** One list read on its own: what it answered, or why it did not. It never throws, so no read takes another down. */
+async function attempt<T>($: EngineInterface, cli: Cli, verb: ListVerb, args: readonly string[], parse: (data: unknown) => T): Promise<Answer<T>> {
+  try {
+    return { ok: true, value: parse(listData(verb, await exec($, cli, verb, args))) }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
+
+/**
+ * Re-reads everything the Home, Needs you, Items and Decisions screens draw from. Each read stands alone: one that is
+ * refused keeps what it read last and is named in the notice, and the others are drawn as they answered. The quick
+ * start is only for a database none of the four could read and at least one says is not there.
+ */
 async function loadAll($: EngineInterface, cli: Cli): Promise<void> {
   loads += 1
   const load = loads
   await update($, view, current => ({ ...current, loading: true, error: null }))
-  try {
-    const [doctor, items, ready, decisions] = await Promise.all([
-      run($, cli, 'doctor'),
-      run($, cli, 'query', ['--limit', ROW_LIMIT]),
-      run($, cli, 'ready', ['--limit', ROW_LIMIT]),
-      run($, cli, 'decisions', ['--limit', ROW_LIMIT]),
-    ])
-    if (load !== loads) return
-    await update($, view, current => ({
-      ...current,
-      loading: false,
-      loadedAt: nowIso(),
-      doctor: parseDoctor(doctor),
-      items: parseItems(items),
-      ready: parseItems(ready).map(one => one.id),
-      decisions: parseDecisions(decisions),
-    }))
-  } catch (error) {
-    if (load !== loads) return
-    const why = reason(error)
-    await update($, view, current => ({ ...current, loading: false, error: why }))
+  const [doctor, items, ready, decisions] = await Promise.all([
+    attempt($, cli, 'doctor', [], parseDoctor),
+    attempt($, cli, 'query', ['--limit', ROW_LIMIT], parseItems),
+    attempt($, cli, 'ready', ['--limit', ROW_LIMIT], data => parseItems(data).map(one => one.id)),
+    attempt($, cli, 'decisions', ['--limit', ROW_LIMIT], parseDecisions),
+  ])
+  if (load !== loads) return
+  const answers: Record<ListVerb, Answer<unknown>> = { doctor, query: items, ready, decisions }
+  const at = nowIso()
+  const readAt: Partial<Record<ListVerb, string>> = {}
+  const refused: Refusal[] = []
+  let missing: unknown = null
+  for (const verb of LIST_VERBS) {
+    const answer = answers[verb]
+    if (answer.ok) {
+      readAt[verb] = at
+      continue
+    }
+    refused.push({ verb, reason: message(answer.error) })
+    if (isMissingDatabase(answer.error)) missing = answer.error
   }
+  if (refused.length === LIST_VERBS.length && missing !== null) {
+    await update($, view, current => ({ ...current, loading: false, error: reason(missing), refused: [] }))
+    return
+  }
+  await update($, view, current => ({
+    ...current,
+    loading: false,
+    loadedAt: refused.length === LIST_VERBS.length ? current.loadedAt : at,
+    refused,
+    readAt: { ...current.readAt, ...readAt },
+    doctor: doctor.ok ? doctor.value : current.doctor,
+    items: items.ok ? items.value : current.items,
+    ready: ready.ok ? ready.value : current.ready,
+    decisions: decisions.ok ? decisions.value : current.decisions,
+  }))
 }
 
 /** Reads one item's card and its log; `false` when the ledger has no such item. */

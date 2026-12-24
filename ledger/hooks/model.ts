@@ -1,5 +1,5 @@
 import type { Cli } from './cli'
-import type { AskOption, Decision, DecisionRecord, Doctor, Election, Event, Item, ItemHeader, LinkRow, Note, Review, Screen, Spec, Status, Stop, Tried } from '../types'
+import type { AskOption, Decision, DecisionRecord, Doctor, Election, Event, Item, ItemHeader, LinkRow, ListVerb, Note, Refusal, Review, Screen, Spec, Status, Stop, Tried, View } from '../types'
 
 export const STATUSES: readonly Status[] = ['open', 'claimed', 'blocked', 'closed']
 export const SCREENS: readonly Screen[] = ['home', 'needs', 'items', 'item', 'decisions', 'search']
@@ -384,6 +384,55 @@ export function searchHint(search: Doctor['search'], room?: number): string | nu
 
 /** The fewest cells worth keeping for doctor's reasons when the explanation is kept whole. */
 const MIN_REASON_ROOM = 10
+
+/**
+ * The items with every claim whose lease has ended read as `open`, which is how ledger 0.7.0 itself reports one. An
+ * older ledger's `query` still says `claimed` there and only `doctor` lists the claim as expired, so without this the
+ * Claimed block and the Items list's claimed filter would count two different sets. Drawn from here, `claimed` means a
+ * claim still held on every screen, and each item sits under exactly one status. The items come back as they are when
+ * doctor lists no expired claim, or was never read.
+ */
+export function readClaims(items: readonly Item[], doctor: Doctor | null): Item[] {
+  const ended = new Set((doctor?.expiredClaims ?? []).map(one => one.itemId))
+  if (ended.size === 0) return items as Item[]
+  return items.map(one => (one.status === 'claimed' && ended.has(one.id) ? { ...one, status: 'open' } : one))
+}
+
+/** The status the item's events record: a card that reads `open` and still names a holder is a claim whose lease ended. */
+export function recordedStatus(card: { status: string; claim: string | null }): string {
+  return card.status === 'open' && card.claim !== null ? 'claimed' : card.status
+}
+
+/** What each list read fills, for the notice that says it could not be read. */
+const READ_FILLS: Record<ListVerb, string> = {
+  doctor: 'the database line, the search index, the expired and stale claims',
+  query: 'the items',
+  ready: 'the ready items',
+  decisions: 'the decision records',
+}
+
+/** One group of the notice: the reads refused for the same reason, and what each leaves missing or old. */
+export type RefusalGroup = { line: string; effects: string[] }
+
+/** The refused reads, those with the same reason together, each saying what it leaves unshown or how old what is shown is. */
+export function refusalGroups(refused: readonly Refusal[], readAt: Partial<Record<ListVerb, string>>, now: number): RefusalGroup[] {
+  const byReason = new Map<string, ListVerb[]>()
+  for (const one of refused) byReason.set(one.reason, [...(byReason.get(one.reason) ?? []), one.verb])
+  return [...byReason.entries()].map(([reason, verbs]) => ({
+    line: `could not read ${verbs.join(', ')}: ${reason}`,
+    effects: verbs.map(verb => {
+      const last = readAt[verb]
+      if (last === undefined) return `not shown: ${READ_FILLS[verb]}`
+      const age = ageOf(last, now)
+      return `from the read ${age === 'now' ? 'just now' : `${age} ago`}: ${READ_FILLS[verb]}`
+    }),
+  }))
+}
+
+/** True when this read was refused and none before it answered: its rows are not known, which is not the same as none. */
+export function isUnknown(view: Pick<View, 'refused' | 'readAt'>, verb: ListVerb): boolean {
+  return view.readAt[verb] === undefined && view.refused.some(one => one.verb === verb)
+}
 
 /** An item id that is safe to print inside a command: one word, no shell syntax. */
 const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/

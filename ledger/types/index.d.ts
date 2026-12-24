@@ -25,6 +25,8 @@ export type Doctor = {
   /** `severity` and `reasons` are present only when the ledger's `doctor --json` carries them. */
   search: { status: string; behind: number; severity?: 'ok' | 'info' | 'warn'; reasons?: string[] }
   expiredClaims: { itemId: string; holder: string; expiresAt: string }[]
+  /** Why doctor itself could not list the expired claims; present only then, so an empty list is never read as "none". */
+  expiredUnread?: string
   /**
    * Lease-less claims older than 7 days. Present only when doctor's JSON carries `stale_claims`; a ledger that does
    * not emit the key leaves this out, and the pane draws nothing for it.
@@ -201,6 +203,12 @@ export type Hit = {
 
 export type Verify = { ok: boolean; events: number; message: string; at: string }
 
+/** The four reads the lists are drawn from; each is answered, refused and kept on its own. */
+export type ListVerb = 'doctor' | 'query' | 'ready' | 'decisions'
+
+/** One of those reads the ledger refused, or answered in a shape the pane does not read, the last time they ran. */
+export type Refusal = { verb: ListVerb; reason: string }
+
 /** The whole pane's state: one value, so a hot reload keeps the place. */
 export type View = {
   screen: Screen
@@ -208,6 +216,10 @@ export type View = {
   loading: boolean
   error: string | null
   loadedAt: string | null
+  /** The reads the latest load could not make; what an earlier load read stays on screen under a notice naming them. */
+  refused: Refusal[]
+  /** When each read last answered; a read that never did has no key. */
+  readAt: Partial<Record<ListVerb, string>>
   doctor: Doctor | null
   items: Item[]
   ready: string[]
