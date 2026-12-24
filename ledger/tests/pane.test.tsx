@@ -2505,6 +2505,15 @@ describe('rows never stand beside those of another ledger', () => {
     return { put: value => { over = value }, written }
   }
 
+  /** Waits for `isDone`, and fails by name when it never comes. */
+  async function until(what: string, isDone: () => boolean): Promise<void> {
+    for (let turn = 0; turn < 20_000; turn += 1) {
+      if (isDone()) return
+      await Promise.resolve()
+    }
+    throw new Error(`never happened: ${what}`)
+  }
+
   const start = { cwd: '/', surface: 'terminal', isInteractive: true } as const
   const OF_OLD = /X1|X2|X9|old\.db|old effect|99 events/
 
@@ -2623,7 +2632,7 @@ describe('rows never stand beside those of another ledger', () => {
     })
     await $.session.start(start)
     const ran = $.command.run(command('nowhere'))
-    while (!seen.some(argv => argv.includes('card'))) await Promise.resolve()
+    await until('the card is asked for', () => seen.some(argv => argv.includes('card')))
     kept.put(heldFrom(sourceOf(cliFrom(NEW))))
     release()
     await ran
@@ -2686,12 +2695,12 @@ describe('rows never stand beside those of another ledger', () => {
       engine(on, seen, async argv => {
         if (argv.includes(slow)) await gate
         // The lists wait until the slower read has begun, so it is in flight when they find the database gone.
-        while (!seen.some(one => one.includes(slow))) await Promise.resolve()
+        await until(`${slow} is asked for`, () => seen.some(one => one.includes(slow)))
         return argv.includes(slow) || argv.includes('export-item') ? answer(argv) : refused('missing_db', 'database does not exist: /db/home.db')
       })
       const ui = await $.ui.mount(paneAt(100))
       const pressed = ui.press({ key: 'refresh' })
-      while (!kept.written.some(one => one.error !== null)) await Promise.resolve()
+      await until('the quick start is drawn', () => kept.written.some(one => one.error !== null))
       release()
       await pressed
       const last = kept.written[kept.written.length - 1]!
