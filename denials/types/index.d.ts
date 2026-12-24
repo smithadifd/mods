@@ -23,7 +23,7 @@ export type DenialsRow = {
   isHeld: boolean
 }
 
-/** Counts only: this is what the shared store holds for a session, and it never carries a word of a call. */
+/** Counts only, never a word of a call. */
 export type DenialsTally = {
   denied: number
   asked: number
@@ -32,6 +32,9 @@ export type DenialsTally = {
   byTool: { tool: string; denied: number; asked: number }[]
   deniedBy: { by: DenialsDecider; count: number }[]
 }
+
+/** What the shared store holds for a session: its counts and when they were written, in milliseconds since the epoch. */
+export type DenialsStored = DenialsTally & { at: number }
 
 /** The session's record. */
 export type DenialsLog = {

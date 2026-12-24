@@ -1,24 +1,35 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { DenialsLog } from '../types'
-import { NOTHING, apply, checked, emptyLog, judged, judging, parseTally, segment, tally } from './model'
+import type { DenialsLog, DenialsStored } from '../types'
+import { NOTHING, apply, checked, emptyLog, judged, judging, parseStored, segment, tally } from './model'
 import type { Note } from './model'
+import { drained, later, settles } from './queue'
 import { draw } from './screen'
+import { tidy } from './tidy'
 import { watched } from './watch'
 
 const PANE = 'denials'
-/** Sessions whose tally the shared store keeps; past it the ones stored first go. */
-const SESSIONS = 500
+/** How long the counts wait for what a session stored before a restart. Shorter than a job's limit, so the job goes on. */
+const READ_MS = 2_000
+/** How long a session's end waits for the last write. The engine gives every mod's hooks together 1.5 seconds there. */
+const END_MS = 1_000
 
 // Change the tag when DenialsLog's fields change: it declines what an earlier version stored.
 const log = atom({ plugin: 'denials', key: 'log' } as const, emptyLog(null), { shape: 'log-1' })
 
-// One job at a time, in the order the verdicts came. A job that fails is dropped, and nothing that decides waits on this.
-let queue: Promise<void> = Promise.resolve()
-
-function later(job: () => Promise<void>): void {
-  queue = queue.then(job).catch(() => undefined)
+/** What the session had stored before a restart. A store that fails or does not answer in time says nothing, and is then not written to. */
+async function before($: EngineInterface, sessionId: string): Promise<DenialsLog> {
+  try {
+    let stored: unknown
+    const isRead = await settles($, READ_MS, $.store.get(sessionId).then(value => void (stored = value)))
+    if (!isRead) return emptyLog(sessionId, NOTHING, false)
+    if (stored === undefined) return emptyLog(sessionId)
+    const earlier = parseStored(stored)
+    return emptyLog(sessionId, earlier?.counts ?? NOTHING, earlier !== null)
+  } catch {
+    return emptyLog(sessionId, NOTHING, false)
+  }
 }
 
 /** The running session's log. A session met for the first time starts from what it had stored before a restart. */
@@ -26,24 +37,19 @@ async function current($: EngineInterface): Promise<DenialsLog> {
   const sessionId = await $.session.id()
   const held = await read($, log)
   if (held.sessionId === sessionId) return held
-  let fresh: DenialsLog
-  try {
-    const stored = await $.store.get(sessionId)
-    const earlier = stored === undefined ? NOTHING : parseTally(stored)
-    fresh = emptyLog(sessionId, earlier ?? NOTHING, earlier !== null)
-  } catch {
-    fresh = emptyLog(sessionId, NOTHING, false)
-  }
-  await update($, log, () => fresh)
+  const fresh = await before($, sessionId)
+  // Never over a log of the same session, which a newer job may have written meanwhile.
+  await update($, log, was => (was.sessionId === sessionId ? was : fresh))
   return fresh
 }
 
 /** Takes a note into the record, after the verdict has gone back. */
 function count($: EngineInterface, note: Note | null): void {
   if (note === null) return
-  later(async () => {
+  later($, async isLate => {
     const held = await current($)
-    if (apply(held, note) !== held) await update($, log, was => apply(was, note))
+    if (isLate() || apply(held, note) === held) return
+    await update($, log, was => (was.sessionId === held.sessionId ? apply(was, note) : was))
   })
 }
 
@@ -52,18 +58,27 @@ let written = ''
 
 /** Puts the session's counts, and nothing of any call, in the shared store under the session's id. */
 function save($: EngineInterface): void {
-  later(async () => {
+  later($, async isLate => {
     const held = await read($, log)
-    if (held.sessionId === null || !held.canStore) return
+    const { sessionId } = held
+    if (sessionId === null || !held.canStore) return
     const counts = tally(held)
-    const text = held.sessionId + JSON.stringify(counts)
-    if (text === written) return
-    if (counts.denied + counts.asked === 0 && !written.startsWith(held.sessionId)) return
-    await $.store.set(held.sessionId, counts)
-    written = text
-    const sessions = await $.store.keys()
-    for (const old of sessions.slice(0, Math.max(0, sessions.length - SESSIONS))) {
-      if (old !== held.sessionId) await $.store.delete(old)
+    const text = sessionId + JSON.stringify(counts)
+    if (counts.denied + counts.asked === 0 && !written.startsWith(sessionId)) return
+    // Another session's cleanup, or a person, may have removed the entry.
+    if (text === written && (await $.store.get(sessionId)) !== undefined) return
+    // Two tries: the first can meet a write of ours that landed after its limit, and that one is older.
+    for (let tries = 0; tries < 2; tries += 1) {
+      const own = await $.store.get(sessionId, { isVersioned: true })
+      const stored: DenialsStored = { ...counts, at: await $.clock.now() }
+      if (isLate()) return
+      const { isSet } = await $.store.set(sessionId, stored, { ifVersion: own.version })
+      if (isLate()) return
+      if (!isSet) continue
+      written = text
+      // The store grew by one session, so this is the time to see whether it holds too many.
+      if (own.value === undefined) later($, isTidyLate => tidy($, sessionId, isTidyLate))
+      return
     }
   })
 }
@@ -92,7 +107,7 @@ export const register: Register = on => {
       name: 'denials',
       description: 'Show the tool calls that were denied or asked about in this session, each with its reason',
     })
-    later(async () => void (await current($)))
+    later($, async () => void (await current($)))
     return started
   })
 
@@ -106,8 +121,10 @@ export const register: Register = on => {
     const ended = await next(e)
     save($)
     // After either the process goes on under another session, which starts at zero.
-    if (e.reason === 'clear' || e.reason === 'resume') later(async () => void (await update($, log, () => emptyLog(null))))
-    await queue
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      later($, async () => void (await update($, log, was => (was.sessionId === e.sessionId ? emptyLog(null) : was))))
+    }
+    await drained($, END_MS)
     return ended
   })
 

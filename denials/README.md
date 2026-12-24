@@ -7,7 +7,7 @@ It never changes a verdict. What Claude Code decided is what Claude Code gets ba
 ## What it draws
 
 - **One label in the prompt footer**, beside Claude Code's own mode labels: `2 denied, 1 asked`. At zero nothing is drawn.
-- **A pane, on `/denials`**: the counts, the counts by tool, then each call, newest first, with its time, the tool, the first line of what it asked for, the reason and who decided. The newest 150 calls are listed; older ones stay in the counts. The pane has no button: it cannot retry a call or allow one.
+- **A pane, on `/denials`**: the counts, the counts by tool, then each call, newest first, with its time, the tool, the first line of what it asked for, the reason and who decided. The newest 150 calls are listed; older ones stay in the counts. **The first line is drawn as the call sent it**, less characters that show nothing or change the reading order, so a password or a token in it can be read in the pane. The pane has no button: it cannot retry a call or allow one.
 
 There are no options, and the mod opens nothing unasked. Install it as the [root README](../README.md) describes, by the name `denials`.
 
@@ -30,9 +30,13 @@ Who decided is shown where the verdict says so: a rule as you wrote it, a hook's
 
 ## What it keeps
 
-The list lives with the session and goes with it. The first line of a call can hold anything you or Claude typed, so it stays there.
+The list of calls is held by the running session and is never stored, because the first line of a call can hold anything you or Claude typed. After a restart the counts come back and the list does not: the pane then gives the number of earlier calls and lists the new ones.
 
-The mod's own store, one file that your sessions share, gets counts only, under the session's id: denied, asked, asks with nobody named to answer them, counts by tool name, and denials by kind of decider. No command, path, rule or reason is stored. The newest 500 sessions are kept. A session that restarts under the same id carries on from its counts.
+The mod's own store, one file that your sessions share, gets counts only, under the session's id: denied, asked, asks with nobody named to answer them, counts by tool name, denials by kind of decider, and the time they were written. No command, path, rule or reason is stored. A session that restarts under the same id carries on from its counts.
+
+The store is cleaned up when a session adds its first counts and more than 500 sessions are held. Then only counts last written more than 30 days ago go, the oldest first, down to 500; the rest stay, even past 500. A session that is still running and finds its counts gone writes them again at the end of its next turn.
+
+Nothing waits long for the store. If it does not answer when a session starts, the session counts from zero and its counts are not stored, so a smaller number never replaces the one held. If it does not answer when a session ends, the session ends after a second and the last counts may be missing.
 
 ## Checks
 

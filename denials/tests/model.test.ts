@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { DenialsLog } from '../types'
-import { ROWS, apply, checked, emptyLog, firstLine, judged, judging, listed, parseTally, segment, tally } from '../hooks/model'
+import { ROWS, apply, checked, emptyLog, firstLine, judged, judging, listed, parseStored, parseTally, segment, tally } from '../hooks/model'
 import type { Call, Note, Verdict } from '../hooks/model'
 
 const ENGINE = { plugin: 'engine' }
@@ -144,6 +144,20 @@ describe('the rows', () => {
   })
 })
 
+describe('what a row reads as', () => {
+  test('marks that show nothing or turn the reading order are dropped from every part of it', () => {
+    const marks = '\u200b\u200c\u200d\u200e\u200f\u061c\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff\u00ad'
+    for (const mark of marks) expect(firstLine({ command: `make ${mark}report` })).toBe('make report')
+    const row = after(deny('a', { rule: `Bash(${marks}rm:*)`, reason: `no${marks} removals` }, { tool: `Ba${marks}sh` })).rows[0]
+    expect(row).toMatchObject({ tool: 'Bash', detail: 'Bash(rm:*)', reason: 'no removals' })
+  })
+
+  test('a first line that shows nothing gives way to the next', () => {
+    expect(firstLine({ command: '\u200b\u202e\nrm notes.txt' })).toBe('rm notes.txt')
+    expect(firstLine({ command: '\u200b' })).toBe('')
+  })
+})
+
 describe('the segment', () => {
   test('is nothing at zero, and names what there is', () => {
     expect(segment(tally(emptyLog('session-one')))).toBe(null)
@@ -157,6 +171,14 @@ describe('a stored tally read back', () => {
   test('is the one that was stored', () => {
     const counts = tally(after(deny('a', { rule: 'x' }), ask('b')))
     expect(parseTally(JSON.parse(JSON.stringify(counts)))).toEqual(counts)
+  })
+
+  test('carries its time, and is still read in the form that had none', () => {
+    const counts = tally(after(deny('a', { rule: 'x' })))
+    expect(parseStored({ ...counts, at: 7 })).toEqual({ counts, at: 7 })
+    expect(parseStored(counts)).toEqual({ counts, at: null })
+    for (const at of [null, '7', -1, 0.5]) expect(parseStored({ ...counts, at })).toBe(null)
+    expect(parseStored({ at: 7 })).toBe(null)
   })
 
   test('is refused in any other form', () => {

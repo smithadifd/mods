@@ -120,4 +120,13 @@ describe('a hook whose own code throws', () => {
       await expect(watched(() => Promise.reject(new Error('interrupted')), before, after)).rejects.toThrow('interrupted')
     })
   }
+
+  test('before the engine\'s step: nothing is counted for that call, and the next one counts', async () => {
+    const verdict = Object.freeze({ decision: 'deny' })
+    const counted: unknown[] = []
+    expect(await watched(() => Promise.resolve(verdict), boom, one => counted.push(one))).toBe(verdict)
+    expect(counted).toEqual([])
+    expect(await watched(() => Promise.resolve(verdict), nothing, one => counted.push(one))).toBe(verdict)
+    expect(counted).toEqual([verdict])
+  })
 })

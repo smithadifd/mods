@@ -6,14 +6,16 @@
  * where a whole hook fails, the engine drops it and its own verdict stands.
  */
 export async function watched<V>(step: () => Promise<V>, before: () => void, after: (verdict: V) => void): Promise<V> {
+  let isCounted = true
   try {
     before()
   } catch {
     // Nothing is counted for this call; the verdict is not ours to touch.
+    isCounted = false
   }
   const verdict = await step()
   try {
-    after(verdict)
+    if (isCounted) after(verdict)
   } catch {
     // As above.
   }

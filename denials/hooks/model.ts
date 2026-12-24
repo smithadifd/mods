@@ -1,5 +1,5 @@
 // What a verdict says, read into rows and counts. Pure: no `$`, no clock.
-import type { DenialsDecider, DenialsLog, DenialsRow, DenialsTally } from '../types'
+import type { DenialsDecider, DenialsLog, DenialsRow, DenialsStored, DenialsTally } from '../types'
 
 /** Rows listed; older ones stay in the counts. Together with the caps below it keeps a full pane under the engine's text limit. */
 export const ROWS = 150
@@ -36,19 +36,20 @@ export function emptyLog(sessionId: string | null, earlier: DenialsTally = NOTHI
 
 function words(value: unknown, limit: number): string | null {
   if (typeof value !== 'string') return null
-  // Control characters go, so nothing a call holds can steer a terminal.
-  const plain = value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+  // Format characters go: zero-width ones hide text, and bidirectional marks change the order a row reads in.
+  // Control characters become a space, so nothing a call holds can steer a terminal.
+  const plain = value.replace(/\p{Cf}+/gu, '').replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim()
   if (plain === '') return null
   return plain.length > limit ? `${plain.slice(0, limit - 1)}…` : plain
 }
 
-/** The first line of what a call asks for that is not blank; empty when it carries none. */
+/** The first line of what a call asks for that shows anything; empty when it carries none. */
 export function firstLine(input: unknown): string {
   if (typeof input !== 'object' || input === null) return ''
   const args = input as Record<string, unknown>
   const named = TELLING.map(key => args[key]).find(value => typeof value === 'string' && value.trim() !== '')
   const text = typeof named === 'string' ? named : Object.keys(args).length === 0 ? '' : JSON.stringify(args)
-  const line = text.split(/[\r\n\u2028\u2029]+/).find(one => one.trim() !== '')
+  const line = text.split(/[\r\n\u2028\u2029]+/).find(one => words(one, LINE_CHARS) !== null)
   return words(line, LINE_CHARS) ?? ''
 }
 
@@ -206,4 +207,12 @@ export function parseTally(value: unknown): DenialsTally | null {
     deciders.push({ by: one.by as DenialsDecider, count: one.count })
   }
   return { denied, asked, unattended, byTool: tools, deniedBy: deciders }
+}
+
+/** What the shared store holds for a session. `at` is `null` in the form that carried no time; the counts still stand. */
+export function parseStored(value: unknown): { counts: DenialsTally; at: number | null } | null {
+  const counts = parseTally(value)
+  const { at } = record(value)
+  if (counts === null || (at !== undefined && !count(at))) return null
+  return { counts, at: at ?? null }
 }

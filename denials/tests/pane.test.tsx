@@ -7,6 +7,8 @@ type Engine = Parameters<TestBody>[0]
 
 const SURFACES = ['terminal', 'desktop'] as const
 const SESSION = 'session-one'
+const DAY = 24 * 60 * 60 * 1000
+const ZERO = { denied: 0, asked: 0, unattended: 0, byTool: [], deniedBy: [] }
 
 const PANE = {
   plugin: 'denials',
@@ -24,22 +26,52 @@ const PANE = {
 
 const STATUS = { plugin: 'denials', component: 'SessionMode', requestId: 'mode', props: { modes: ['focus'] } } as const
 
+/** Calls on the shared store that a test holds back: each waits for the promise, and only then reads or writes. */
+type Held = { get?: () => Promise<void>; set?: () => Promise<void> }
+
+const never = () => new Promise<void>(() => undefined)
+
+/** A call that waits until the test lets it go; the ones after it do not. */
+function once(): { hold: () => Promise<void>; release: () => void } {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>(done => { release = done })
+  let isFirst = true
+  const hold = () => {
+    const wait = isFirst ? gate : Promise.resolve()
+    isFirst = false
+    return wait
+  }
+  return { hold, release: () => release() }
+}
+
 /** The engine beneath the mod: it denies `rm`, asks about `git`, and allows the rest. */
-function engine(on: On, entries: Record<string, unknown> = {}) {
+function engine(on: On, entries: Record<string, unknown> = {}, now = 0) {
   const at = { session: SESSION }
-  const clock = mock.clock(on)
+  const clock = mock.clock(on, { now })
   const stored = new Map<string, unknown>(Object.entries(entries))
+  const versions = new Map<string, number>([...stored.keys()].map(key => [key, 1]))
+  let last = 1
+  const held: Held = {}
   const writes: string[] = []
   const opened: string[] = []
-  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
-  on('store.set', (_, e) => {
+  const version = (key: string) => (stored.has(key) ? (versions.get(key) ?? 1) : 0)
+  on('store.get', async (_, e) => {
+    await held.get?.()
+    return e.isVersioned ? { value: stored.get(e.key), version: version(e.key) } : { value: stored.get(e.key) }
+  })
+  on('store.set', async (_, e) => {
+    await held.set?.()
+    if (e.ifVersion !== undefined && e.ifVersion !== version(e.key)) return { value: { isSet: false, version: version(e.key) } }
+    last += 1
     stored.set(e.key, e.value)
+    versions.set(e.key, last)
     writes.push(e.key)
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: last } }
   })
   on('store.delete', (_, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== version(e.key)) return { value: { isDeleted: false, version: version(e.key) } }
     stored.delete(e.key)
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isDeleted: true, version: 0 } }
   })
   on('store.keys', () => ({ value: [...stored.keys()] }))
   on('session.id', () => ({ value: at.session }))
@@ -55,10 +87,10 @@ function engine(on: On, entries: Record<string, unknown> = {}) {
     const text = JSON.stringify(e.input)
     if (text.includes('rm ')) return { decision: 'deny', rule: 'Bash(rm:*)', reason: 'Removing files is off here.' }
     if (text.includes('git ')) return { decision: 'ask', reason: 'Commits are asked about.' }
-    if (text.includes('quiet')) return { decision: 'deny' }
+    if (text.includes('quiet') || e.tool === 'Silent') return { decision: 'deny' }
     return { decision: 'allow' }
   })
-  return { at, clock, opened, stored, writes }
+  return { at, clock, held, opened, stored, writes }
 }
 
 function start($: Engine) {
@@ -187,6 +219,72 @@ describe('the pane', () => {
     })
   }
 
+  for (const surface of SURFACES) {
+    test(`${surface}: minimized, it is the counts on one line`, async ($, on) => {
+      const { clock } = engine(on)
+      await start($)
+      await check($, 'rm notes.txt')
+      await check($, 'git commit')
+      await clock.settle()
+      const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget' }, surface })
+      expect((await ui.findAll({ type: 'Text' })).map(one => one.text)).toEqual(['1 denied, 1 asked'])
+      await ui.unmount()
+    })
+
+    test(`${surface}: says how many asks had nobody to answer them, and nothing when all had`, async ($, on) => {
+      const { clock } = engine(on)
+      await start($)
+      const lines = async () => {
+        await clock.settle()
+        const ui = await $.ui.mount({ ...PANE, surface })
+        const found = (await ui.findAll({ type: 'Text', text: /nobody who could answer/ })).map(one => one.text)
+        await ui.unmount()
+        return found
+      }
+      await check($, 'git status')
+      expect(await lines()).toEqual([])
+      await $.tool.check({ tool: 'Bash', input: { command: 'git commit' }, tool_use_id: 'alone-1' })
+      expect(await lines()).toEqual(['For 1 ask the engine named nobody who could answer.'])
+      await $.tool.check({ tool: 'Bash', input: { command: 'git tag' }, tool_use_id: 'alone-2' })
+      expect(await lines()).toEqual(['For 2 asks the engine named nobody who could answer.'])
+    })
+
+    test(`${surface}: a subagent's call counts, and is marked as one`, async ($, on) => {
+      const { clock } = engine(on)
+      await start($)
+      await check($, 'rm notes.txt')
+      await $.tool.check({ tool: 'Bash', input: { command: 'rm plan.txt' }, tool_use_id: 'sub-1', agentId: 'helper', approver: 'person' })
+      await clock.settle()
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const shown = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+      expect(shown).toContain('2 denied in this session')
+      expect(shown.filter(text => text.startsWith('by '))).toEqual(['by rule Bash(rm:*), in a subagent', 'by rule Bash(rm:*)'])
+      await ui.unmount()
+    })
+
+    test(`${surface}: a call with no text says so`, async ($, on) => {
+      const { clock } = engine(on)
+      await start($)
+      await $.tool.check({ tool: 'Silent', input: {}, tool_use_id: 'silent-1', approver: 'person' })
+      await clock.settle()
+      const ui = await $.ui.mount({ ...PANE, surface })
+      expect(await ui.findAll({ type: 'Text', text: 'the call carries no text' })).toHaveLength(1)
+      await ui.unmount()
+    })
+
+    test(`${surface}: calls made at once are each counted and listed`, async ($, on) => {
+      const { clock } = engine(on)
+      await start($)
+      await Promise.all([check($, 'rm a.txt'), check($, 'git commit'), check($, 'rm b.txt')])
+      await clock.settle()
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const shown = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+      expect(shown).toContain('2 denied, 1 asked in this session')
+      for (const line of ['rm a.txt', 'git commit', 'rm b.txt']) expect(shown).toContain(line)
+      await ui.unmount()
+    })
+  }
+
   test('opens on /denials, and no other time', async ($, on) => {
     const { clock, opened } = engine(on)
     await start($)
@@ -236,8 +334,8 @@ describe('auto mode', () => {
 })
 
 describe('the shared store', () => {
-  test('holds the counts under the session\'s id, and no word of a call', async ($, on) => {
-    const { clock, stored } = engine(on)
+  test('holds the counts and their time under the session\'s id, and no word of a call', async ($, on) => {
+    const { clock, stored } = engine(on, {}, 1_000)
     await start($)
     await check($, 'rm secret-plan.txt')
     await check($, 'git commit')
@@ -250,6 +348,7 @@ describe('the shared store', () => {
       unattended: 0,
       byTool: [{ tool: 'Bash', denied: 1, asked: 1 }],
       deniedBy: [{ by: 'rule', count: 1 }],
+      at: 1_000,
     })
     for (const word of ['secret', 'commit', 'rm', 'Removing', 'Commits']) expect(JSON.stringify([...stored])).not.toContain(word)
   })
@@ -296,21 +395,140 @@ describe('the shared store', () => {
     expect(await footer($, 'terminal', modes)).toEqual(['focus', '1 denied'])
   })
 
-  test('keeps the newest 500 sessions', async ($, on) => {
-    const zero = { denied: 0, asked: 0, unattended: 0, byTool: [], deniedBy: [] }
-    const { clock, stored } = engine(on, Object.fromEntries(Array.from({ length: 501 }, (_, at) => [`old-${at}`, zero])))
+  test('past 500 sessions a tally gone old leaves, and one written lately stays wherever it is listed', async ($, on) => {
+    const now = 100 * DAY
+    const entries = Array.from({ length: 501 }, (_, at): [string, unknown] => [`other-${at}`, { ...ZERO, at: now - DAY }])
+    // The store lists it first, and its session is still running.
+    entries[0] = ['running', { ...ZERO, denied: 3, at: now - 20 * DAY }]
+    entries[250] = ['old', { ...ZERO, at: now - 40 * DAY }]
+    const { clock, stored } = engine(on, Object.fromEntries(entries), now)
     await start($)
     await check($, 'rm notes.txt')
     await endTurn($)
     await clock.settle()
-    expect(stored.size).toBe(500)
-    expect(stored.has('old-1')).toBe(false)
-    expect(stored.has('old-2')).toBe(true)
+    expect(stored.has('old')).toBe(false)
+    expect(stored.get('running')).toMatchObject({ denied: 3 })
     expect(stored.has(SESSION)).toBe(true)
+    expect(stored.size).toBe(501)
+  })
+
+  test('an entry removed from outside comes back at the end of the next turn, with the same counts', async ($, on) => {
+    const { clock, stored, writes } = engine(on)
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.settle()
+    stored.delete(SESSION)
+    await endTurn($)
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 1 })
+    expect(writes).toEqual([SESSION, SESSION])
+  })
+
+  test('one that never answers a read does not hold back the counts, and what it holds is left alone', async ($, on) => {
+    const earlier = { ...ZERO, denied: 4 }
+    const { clock, held, stored } = engine(on, { [SESSION]: earlier })
+    const modes = hearFooter(on)
+    held.get = never
+    await start($)
+    await check($, 'rm notes.txt')
+    await clock.advance(2_000)
+    expect(await footer($, 'terminal', modes)).toEqual(['focus', '1 denied'])
+    await check($, 'rm plan.txt')
+    await clock.settle()
+    expect(await footer($, 'terminal', modes)).toEqual(['focus', '2 denied'])
+    held.get = undefined
+    await endTurn($)
+    await clock.settle()
+    expect(stored.get(SESSION)).toEqual(earlier)
+  })
+
+  test('one that never answers a write holds back later counts for five seconds, no longer', async ($, on) => {
+    const { clock, held } = engine(on)
+    const modes = hearFooter(on)
+    held.set = never
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await check($, 'rm plan.txt')
+    await clock.advance(5_000)
+    expect(await footer($, 'terminal', modes)).toEqual(['focus', '2 denied'])
+  })
+
+  test('a write that lands after its limit does not replace a newer one', async ($, on) => {
+    const { clock, held, stored, writes } = engine(on)
+    const slow = once()
+    held.set = slow.hold
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.advance(5_000)
+    await check($, 'rm plan.txt')
+    await endTurn($)
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
+    slow.release()
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
+    expect(writes).toEqual([SESSION])
+  })
+
+  test('a read that comes back after its limit is followed by no write', async ($, on) => {
+    const { clock, held, stored, writes } = engine(on)
+    await start($)
+    await check($, 'rm notes.txt')
+    await clock.settle()
+    const slow = once()
+    held.get = slow.hold
+    await endTurn($)
+    await clock.advance(5_000)
+    await check($, 'rm plan.txt')
+    await endTurn($)
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
+    slow.release()
+    await clock.settle()
+    expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
+    expect(writes).toEqual([SESSION])
+  })
+
+  test('a write of ours that lands late, before the newer one, is written over in the same turn', async ($, on) => {
+    const { clock, held, stored } = engine(on)
+    const slow = once()
+    held.set = slow.hold
+    await start($)
+    await check($, 'rm notes.txt')
+    await endTurn($)
+    await clock.advance(5_000)
+    await check($, 'rm plan.txt')
+    // The second write has read its version; the first lands ahead of it.
+    held.set = async () => {
+      held.set = undefined
+      slow.release()
+      await clock.sleep(1)
+    }
+    await endTurn($)
+    await clock.advance(1)
+    expect(stored.get(SESSION)).toMatchObject({ denied: 2 })
   })
 })
 
 describe('the end of a session', () => {
+  test('waits a second for a store that never answers, no longer', async ($, on) => {
+    const { clock, held } = engine(on)
+    await start($)
+    await check($, 'rm notes.txt')
+    await clock.settle()
+    held.set = never
+    let isOver = false
+    const ended = $.session.end({ reason: 'other', sessionId: SESSION, resume: { id: SESSION } }).then(() => { isOver = true })
+    await clock.advance(999)
+    expect(isOver).toBe(false)
+    await clock.advance(1)
+    await ended
+    expect(isOver).toBe(true)
+  })
+
   test('stores what is not stored yet', async ($, on) => {
     const { stored } = engine(on)
     await start($)
