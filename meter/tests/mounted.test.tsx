@@ -689,3 +689,87 @@ describe('the timer', () => {
     expect(await footers($)).toEqual(onBoth('ctx 100k, handoff at 300k'))
   })
 })
+
+/** A mod above the meter that says in a toast how the meter's own hook ended, at the start and on a measurement. */
+const MEASURE_WATCHER: Plugin = {
+  name: 'measure-watcher',
+  tier: 'prepend',
+  register(on) {
+    on('session.start', async ($, e, next) => {
+      const started = await next(e)
+      $.ui.toast(`start ${next.trace.find(one => one.plugin === 'meter')?.outcome}`)
+      return started
+    })
+    on('session.measure', async ($, e, next) => {
+      const echoed = await next(e)
+      $.ui.toast(`meter ${next.trace.find(one => one.plugin === 'meter')?.outcome}`)
+      return echoed
+    })
+  },
+}
+
+test('usage that cannot be read at the start does not fail the hook', { plugins: [MEASURE_WATCHER] }, async ($, on) => {
+  const { toasts } = engine(on)
+  await $.session.start(START)
+  expect(toasts).toEqual(['start returned'])
+})
+
+describe('a reading that cannot be written', () => {
+  /** Refuses one write of the reading each time `isDue` is set. A hook that threw instead would be skipped, and the write would land. */
+  function refusing(on: On): { isDue: boolean; count: number } {
+    const refusal = { isDue: false, count: 0 }
+    on('state.set', { plugin: 'meter', key: 'reading' }, (_$, e, next) => {
+      if (!refusal.isDue) return next(e)
+      refusal.isDue = false
+      refusal.count += 1
+      return { deny: 'not this one' }
+    })
+    return refusal
+  }
+
+  test('leaves what is on screen, and the next one is drawn', async ($, on) => {
+    const { toasts } = engine(on)
+    const refusal = refusing(on)
+    await $.session.measure(measured(100_000))
+    refusal.isDue = true
+    await $.session.measure(measured(312_000))
+    expect(refusal.count).toBe(1)
+    expect(await footers($)).toEqual(onBoth('ctx 100k, handoff at 300k'))
+    expect(toasts).toEqual([])
+
+    await $.session.measure(measured(313_000))
+    expect(await footers($)).toEqual(onBoth('ctx 313k, past handoff line, limit 360k'))
+    expect(toasts).toEqual(['Context 313k: past the handoff line'])
+  })
+
+  test('fails the hook that brought it, and only that one', { plugins: [MEASURE_WATCHER] }, async ($, on) => {
+    const { toasts } = engine(on)
+    const refusal = refusing(on)
+    await $.session.measure(measured(100_000))
+    refusal.isDue = true
+    await $.session.measure(measured(110_000))
+    await $.session.measure(measured(120_000))
+    expect(toasts).toEqual(['meter returned', 'meter kept', 'meter returned'])
+  })
+
+  test('at the start of the session leaves the timer running', { plugins: [MEASURE_WATCHER] }, async ($, on) => {
+    let reads = 0
+    const { clock, toasts } = engine(on, () => {
+      reads += 1
+      return { context: { tokens: 100_000, window: 1_000_000 }, rateLimits: [] }
+    })
+    const refusal = refusing(on)
+    refusal.isDue = true
+    await $.session.start(START)
+    expect(refusal.count).toBe(1)
+    expect(toasts).toEqual(['start kept'])
+    expect(await footers($)).toEqual(onBoth(''))
+
+    // The timer's first reading comes a full minute after the start, not before.
+    await clock.advance(59_999)
+    expect(reads).toBe(1)
+    await clock.advance(1)
+    expect(await footers($)).toEqual(onBoth('ctx 100k, handoff at 300k'))
+    expect(reads).toBe(2)
+  })
+})

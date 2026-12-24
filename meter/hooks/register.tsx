@@ -91,8 +91,9 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await measure($, readings, lines)
+    // Before the first reading, so that one that fails does not cost the session its timer.
     $.clock.every(TICK_MS, () => measure($, readings, lines))
+    await measure($, readings, lines)
     return started
   })
 
