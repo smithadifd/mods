@@ -1,6 +1,6 @@
 import type { RenderElement } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
-import type { MockClock, TestBody } from 'claude-code/testing'
+import type { MockClock, Plugin, TestBody } from 'claude-code/testing'
 
 const HOUR = 3_600_000
 const NOW = Date.parse('2030-01-15T12:00:00.000Z')
@@ -47,8 +47,11 @@ const PLAN_WINDOWS = [
 
 type Heard = { clock: MockClock; statuses: (string | undefined)[]; toasts: string[] }
 
-/** The engine beneath the mod: a clock, toasts, the model's answers and the usage `session.usage` gives. */
-function engine(on: On, usage?: () => Figures | Promise<Figures>): Heard {
+/**
+ * The engine beneath the mod: a clock, toasts, the model's answers and the usage `session.usage` gives.
+ * `beforeEcho` is waited for before a measurement is echoed.
+ */
+function engine(on: On, usage?: () => Figures | Promise<Figures>, beforeEcho?: () => Promise<void>): Heard {
   const heard: Heard = { clock: mock.clock(on, { now: NOW }), statuses: [], toasts: [] }
   on('ui.status', (_$, e) => {
     heard.statuses.push(e.text)
@@ -59,7 +62,10 @@ function engine(on: On, usage?: () => Figures | Promise<Figures>): Heard {
     return { value: undefined }
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  on('session.measure', async (_$, e) => {
+    await beforeEcho?.()
+    return { changed: e.changed }
+  })
   on('session.usage', async () => {
     if (usage === undefined) throw new Error('no usage to read')
     return { value: { startedAt: NOW, ...(await usage()) } }
@@ -169,6 +175,9 @@ describe('the footer', () => {
       const tree = await ui.drawn()
       expect(words(tree)).toBe(`<engine> · ${meter}`)
       for (const [text, props] of parts) expect(leaf(tree, text)?.props).toMatchObject(props)
+      // The model is in the surface's own text color, and what stands between the parts is dim.
+      expect(leaf(tree, 'sample 4.2 high')?.props?.color).toBeUndefined()
+      expect(leaf(tree, ' · ')?.props).toMatchObject({ dimColor: true })
       await ui.unmount()
 
       // With no modes the engine draws nothing there, so no separator leads.
@@ -194,6 +203,55 @@ describe('the footer', () => {
       onBoth('5h 42% resets 3h00m · 7d 61% resets 2d4h · ctx 182k, handoff at 300k · sample 4.2 high · $2.50 list-price est.'),
     )
   })
+
+  test('is cut at the end of its row, never wrapped', async ($, on) => {
+    engine(on)
+    await $.session.measure(measured(120_000))
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...FOOTER, ...wide(80), surface })
+      const { children } = (await ui.drawn()) as Drawn
+      expect(children?.length).toBe(2)
+      expect((children?.[1] as Drawn).props).toMatchObject({ wrap: 'truncate-end' })
+      await ui.unmount()
+    }
+  })
+
+  test('takes a surface that has not measured itself for 80 columns', async ($, on) => {
+    engine(on)
+    await $.session.measure(measured(182_000, { rateLimits: PLAN_WINDOWS, cost: { usd: 2.5 } }))
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...BARE_FOOTER, surface })
+      expect(words(await ui.drawn())).toBe('<engine>5h 42% 3h00m · 7d 61% 2d4h · ctx 182k/300k · $2.50 list est.')
+      await ui.unmount()
+    }
+  })
+
+  // 60 columns at 80, less the mode labels as they are drawn and the separator after them.
+  for (const [modes, room] of [
+    [['focus'], 52],
+    [['focus', 'memory paused'], 36],
+  ] as const) {
+    test(`leaves room for the whole of its mode labels (${modes.join(' & ')})`, async ($, on) => {
+      engine(on)
+      await $.session.measure(measured(182_000))
+      const rest = 'ctx 182k, handoff at 300k ·  high'.length
+      const fits = 'm'.repeat(room - rest)
+      const footer = async (model: string, turns: readonly string[]) => {
+        // Twice, so that the second turn says nothing of a change.
+        for (const turnId of turns) await send($, { turnId, model: `claude-${model}`, effort: 'high' })
+        const read: string[] = []
+        for (const surface of SURFACES) {
+          const ui = await $.ui.mount({ ...FOOTER, props: { modes: [...modes] }, ...wide(80), surface })
+          read.push(words(await ui.drawn()))
+          await ui.unmount()
+        }
+        return read
+      }
+      expect(await footer(fits, ['a', 'b'])).toEqual(onBoth(`<engine> · ctx 182k, handoff at 300k · ${fits} high`))
+      // One letter more is one column too many.
+      expect(await footer(`${fits}m`, ['c', 'd'])).toEqual(onBoth(`<engine> · ctx 182k/300k · ${fits}m high`))
+    })
+  }
 
   test('keeps what another mod draws in the same place, and makes room for it', async ($, on) => {
     engine(on)
@@ -314,6 +372,30 @@ describe('the model and the effort', () => {
   })
 })
 
+/** A mod above the meter that answers with how the meter's own hook ended. */
+const WATCHER: Plugin = {
+  name: 'watcher',
+  tier: 'prepend',
+  register(on) {
+    on('turn.step', async function* (_$, e, next) {
+      const response = yield* next(e)
+      const meter = next.trace.find(one => one.plugin === 'meter')
+      return { ...response, answer: `meter ${meter?.outcome}` }
+    })
+  },
+}
+
+test('a request whose model cannot be noted does not fail the hook', { plugins: [WATCHER] }, async ($, on) => {
+  engine(on)
+  let isBroken = false
+  on('state.get', (_$, e, next) => (isBroken && e.key === 'sent' ? { value: { value: { turnId: 'a' }, version: 1 } } : next(e)))
+  for (const index of [0, 1]) {
+    const { response } = await send($, { turnId: 'a', model: 'claude-sample-4-2', effort: 'high', index })
+    expect(response.answer).toBe('meter returned')
+    isBroken = true
+  }
+})
+
 describe('one place for the meter', () => {
   const METER = 'ctx 120k, handoff at 300k'
 
@@ -369,6 +451,7 @@ describe('the band', () => {
       await $.session.measure(measured(312_000))
       expect(await band()).toContain('Context is 312k, past the 300k handoff line.')
       expect((await ui.find({ type: 'Text', text: /^Context is/ }))?.props.color).toBe('warning')
+      expect((await ui.find({ key: 'hide' }))?.props.label).toBe('Hide')
       await ui.press({ key: 'hide' })
       expect(await band()).toBeUndefined()
       // Still hidden as the context grows within the same zone.
@@ -547,6 +630,41 @@ describe('the timer', () => {
     isSlow = false
     await clock.advance(60_000)
     expect(await footers($)).toEqual(onBoth('ctx 100k, handoff at 300k'))
+  })
+
+  test("keeps its own newer reading when a turn's older one lands late", async ($, on) => {
+    let isHeld = false
+    let release = () => {}
+    let arrived = () => {}
+    const hasArrived = new Promise<void>(resolve => {
+      arrived = resolve
+    })
+    const { clock, toasts } = engine(
+      on,
+      () => ({ context: { tokens: 100_000, window: 1_000_000 }, rateLimits: [] }),
+      () => {
+        if (!isHeld) return Promise.resolve()
+        arrived()
+        return new Promise(resolve => {
+          release = resolve
+        })
+      },
+    )
+    await $.session.start(START)
+    isHeld = true
+    const late = $.session.measure(measured(312_000))
+    await hasArrived
+    await clock.advance(60_000)
+    expect(await footers($)).toEqual(onBoth('ctx 100k, handoff at 300k'))
+    release()
+    await late
+    expect(await footers($)).toEqual(onBoth('ctx 100k, handoff at 300k'))
+    expect(toasts).toEqual([])
+
+    // The next turn's reading counts again.
+    isHeld = false
+    await $.session.measure(measured(120_000))
+    expect(await footers($)).toEqual(onBoth('ctx 120k, handoff at 300k'))
   })
 
   test('recovers when the usage could not be read at first, having drawn nothing', async ($, on) => {

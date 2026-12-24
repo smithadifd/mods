@@ -307,6 +307,41 @@ describe('fitting the row', () => {
     })
   })
 
+  test('the pace words go after the cost and before the less used window', () => {
+    const planWindows = [
+      { kind: 'five_hour', percentUsed: 93, resetsAt: at(HOUR) },
+      { kind: 'seven_day', percentUsed: 89, resetsAt: at(52 * HOUR) },
+    ]
+    const steps = [
+      '5h 93% fast 1h00m · 7d 89% fast 2d4h · ctx 182k/300k · sample 4.2 high · $2.50 list est.',
+      '5h 93% fast · 7d 89% fast · ctx 182k/300k · sample 4.2 high · $2.50 list est.',
+      '5h 93% fast · 7d 89% fast · ctx 182k/300k · sample 4.2 high',
+      '5h 93% · 7d 89% · ctx 182k/300k · sample 4.2 high',
+      '5h 93% · ctx 182k/300k · sample 4.2 high',
+      '5h 93% · ctx 182k/300k',
+      'ctx 182k/300k',
+    ]
+    const figures = { reading: { ...FULL, planWindows }, sent: sentAs(HIGH) }
+    steps.forEach((text, index) => {
+      expect(line(figures, text.length)).toBe(text)
+      expect(line(figures, text.length - 1)).toBe(steps[index + 1] ?? text)
+    })
+  })
+
+  test('of two windows used alike one is kept', () => {
+    const planWindows = [
+      { kind: 'five_hour', percentUsed: 50, resetsAt: null },
+      { kind: 'seven_day', percentUsed: 50, resetsAt: null },
+    ]
+    expect(line({ reading: { ...FULL, planWindows }, sent: null }, 30)).toBe('5h 50% · ctx 182k/300k')
+  })
+
+  test('with no context figure the one figure left stays, however small the room', () => {
+    const fresh: Reading = { ...FULL, tokens: null }
+    expect(line({ reading: fresh, sent: sentAs(HIGH) }, 3)).toBe('7d 61%')
+    expect(line({ reading: { ...fresh, planWindows: [] }, sent: sentAs(HIGH) }, 3)).toBe('$2.50 est.')
+  })
+
   test('the pace words go before the model does', () => {
     const fast = { ...FULL, planWindows: [{ kind: 'five_hour', percentUsed: 93, resetsAt: at(HOUR) }] }
     const figures = { reading: { ...fast, costUsd: null }, sent: sentAs(HIGH) }
