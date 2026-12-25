@@ -1,5 +1,5 @@
 import type { Cli } from './cli'
-import type { AskOption, Decision, DecisionRecord, Detail, Doctor, Election, Event, Item, ItemHeader, LinkRow, ListVerb, Note, Refusal, Review, Screen, Spec, Status, Stop, Tried, View } from '../types'
+import type { AskOption, Asks, Decision, DecisionRecord, Detail, Doctor, Election, Event, Item, ItemHeader, LinkRow, ListVerb, Note, Refusal, Review, Screen, Spec, Status, Stop, Tried, View } from '../types'
 
 export const STATUSES: readonly Status[] = ['open', 'claimed', 'blocked', 'closed']
 export const SCREENS: readonly Screen[] = ['home', 'needs', 'items', 'item', 'decisions', 'search']
@@ -410,6 +410,24 @@ const READ_FILLS: Record<ListVerb, string> = {
   query: 'the items',
   ready: 'the ready items',
   decisions: 'the decision records',
+  questions: 'the open asks',
+}
+
+/** Needs you before the ledger has said anything about its asks. */
+export const NO_ASKS: Asks = { rows: [], isCut: false, hasVerb: true, names: {} }
+
+/** The asks whose asker is not known yet. */
+export function unnamed(asks: Asks): number[] {
+  return asks.rows.map(one => one.eventId).filter(id => asks.names[String(id)] === undefined)
+}
+
+/** The asks after a new list: what is known of who asked stays, for the asks still in it. */
+export function withRows(asks: Asks, rows: Asks['rows'], isCut: boolean): Asks {
+  const known = rows.flatMap(({ eventId }): [string, string][] => {
+    const name = asks.names[String(eventId)]
+    return name === undefined ? [] : [[String(eventId), name]]
+  })
+  return { rows, isCut, hasVerb: true, names: Object.fromEntries(known) }
 }
 
 /** One group of the notice: the reads refused for the same reason, and what each leaves missing or old. */
@@ -449,6 +467,7 @@ export function withoutAnswers(view: View): View {
     items: [],
     ready: [],
     decisions: [],
+    asks: NO_ASKS,
     // A type the next ledger does not have would filter its whole list away.
     typeFilter: 'all',
     page: 0,

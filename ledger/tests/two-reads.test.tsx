@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 
 import type { Item, View } from '../types'
 import { cliFrom, dataOf, parseCard, parseDoctor, parseEvents, parseHits, sourceOf } from '../hooks/cli'
-import { leaseEndOf } from '../hooks/model'
+import { NO_ASKS, leaseEndOf } from '../hooks/model'
 import {
   LEDGER_0_7_0_CARD_POND_STDOUT,
   LEDGER_0_7_0_DECISIONS_STDOUT,
@@ -22,7 +22,8 @@ import {
 // What can happen between two steps of one action, or between two reads of one item. The module here runs with the old
 // database option; the option's change is what the module of the new one does to the kept view: it takes it over.
 
-const OLD = { db: '/db/old.db', refreshSeconds: 30 }
+// The band reads on its own, apart from the pane, and has its own tests: here it is off.
+const OLD = { db: '/db/old.db', refreshSeconds: 30, band: false }
 const PANE = {
   plugin: 'ledger',
   surface: 'terminal',
@@ -66,13 +67,14 @@ function viewAt(options: Record<string, unknown>, over: Partial<View>): View {
     error: null,
     loadedAt: at,
     refused: [],
-    readAt: { doctor: at, query: at, ready: at, decisions: at },
+    readAt: { doctor: at, query: at, ready: at, decisions: at, questions: at },
     source: sourceOf(cliFrom(options)),
     isSameRefresh: true,
     doctor: parseDoctor(dataOf('doctor', ran(LEDGER_0_7_0_DOCTOR_STDOUT))),
     items: [],
     ready: [],
     decisions: [],
+    asks: NO_ASKS,
     typeFilter: 'all',
     statusFilter: 'all',
     standingFilter: 'all',
@@ -116,7 +118,7 @@ function world(on: On, start: View, answers: Record<string, string> = ANSWERS) {
     version += 1
   }
   on('state.get', { plugin: 'ledger', key: 'view' }, () => {
-    const value = { value: { shape: 'view-6', value: it.view }, version }
+    const value = { value: { shape: 'view-7', value: it.view }, version }
     swap(it.onRead?.())
     return { value }
   })

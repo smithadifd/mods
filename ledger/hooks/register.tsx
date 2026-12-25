@@ -2,14 +2,19 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { ListVerb, Refusal, View } from '../types'
+import { bandText } from './asks'
+import { drawAsksBand } from './band'
 import {
+  ASK_LIMIT,
   LIST_VERBS,
   LedgerError,
-  argvFor,
   cliFrom,
   dataOf,
   isMissingDatabase,
+  isMissingQuestions,
   listData,
+  parseActors,
+  parseAsks,
   parseCard,
   parseDecisions,
   parseDoctor,
@@ -20,12 +25,13 @@ import {
   sourceOf,
 } from './cli'
 import type { Cli, Ran, Verb } from './cli'
-import { leaveItem, navBack, navOpen, navStep, parseCommandArgs, scrollArgs, viewOf, withoutAnswers } from './model'
+import { exec, message } from './exec'
+import { NO_ASKS, leaveItem, navBack, navOpen, navStep, parseCommandArgs, scrollArgs, unnamed, viewOf, withRows, withoutAnswers } from './model'
 import { draw } from './screens'
 import type { Act, Ui } from './screens'
+import { releaseAsks, shownAsks, startAsks, watchOf } from './watch'
 
 const PANE = 'ledger'
-const TIMEOUT_MS = 60_000
 const ROW_LIMIT = '5000'
 const SEARCH_LIMIT = '50'
 
@@ -43,6 +49,7 @@ const EMPTY: View = {
   items: [],
   ready: [],
   decisions: [],
+  asks: NO_ASKS,
   typeFilter: 'all',
   statusFilter: 'all',
   standingFilter: 'all',
@@ -67,12 +74,13 @@ const EMPTY: View = {
 }
 
 // Change the tag when View's fields change: it declines what an earlier version stored.
-const view = atom({ plugin: 'ledger', key: 'view' } as const, EMPTY, { shape: 'view-6' })
+const view = atom({ plugin: 'ledger', key: 'view' } as const, EMPTY, { shape: 'view-7' })
 
 // Each load takes a number; a result from an older load than the latest is dropped.
 let loads = 0
 let itemLoads = 0
 let searches = 0
+let namings = 0
 
 /**
  * The first step of what the person did, or of a refresh: from here on the view is this ledger's, with nothing of another
@@ -106,10 +114,6 @@ async function begin($: EngineInterface, cli: Cli, step: Step, to: (current: Vie
   return true
 }
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function nowIso(): string {
   return new Date().toISOString()
 }
@@ -117,15 +121,6 @@ function nowIso(): string {
 /** Runs one read verb and returns the envelope's data (`null` when it found nothing). */
 async function run($: EngineInterface, cli: Cli, verb: Verb, args: readonly string[] = []): Promise<unknown> {
   return dataOf(verb, await exec($, cli, verb, args))
-}
-
-async function exec($: EngineInterface, cli: Cli, verb: Verb, args: readonly string[]): Promise<Ran> {
-  const init = cli.cwd === undefined ? { timeoutMs: TIMEOUT_MS } : { cwd: cli.cwd, timeoutMs: TIMEOUT_MS }
-  try {
-    return await $.process.run(argvFor(cli, verb, args), init)
-  } catch (error) {
-    throw new Error(`could not run ${cli.argv.join(' ')}: ${message(error)}`)
-  }
 }
 
 function reason(error: unknown): string {
@@ -155,17 +150,21 @@ async function loadAll($: EngineInterface, cli: Cli, step: Step = 'first'): Prom
   loads += 1
   const load = loads
   if (!(await begin($, cli, step, current => ({ ...current, loading: true, error: null })))) return
-  const [doctor, items, ready, decisions] = await Promise.all([
+  const [doctor, items, ready, decisions, questions] = await Promise.all([
     attempt($, cli, 'doctor', [], parseDoctor),
     attempt($, cli, 'query', ['--limit', ROW_LIMIT], parseItems),
     attempt($, cli, 'ready', ['--limit', ROW_LIMIT], data => parseItems(data).map(one => one.id)),
     attempt($, cli, 'decisions', ['--limit', ROW_LIMIT], parseDecisions),
+    attempt($, cli, 'questions', ['--limit', String(ASK_LIMIT)], parseAsks),
   ])
   if (load !== loads) return
-  const answers: Record<ListVerb, Answer<unknown>> = { doctor, query: items, ready, decisions }
+  const answers: Record<ListVerb, Answer<unknown>> = { doctor, query: items, ready, decisions, questions }
+  // An older ledger does not know the verb: Needs you says so in the asks' place, and no other screen misses anything.
+  const isOlder = !questions.ok && isMissingQuestions(questions.error)
   const at = nowIso()
   const readAt: Partial<Record<ListVerb, string>> = {}
   const refused: Refusal[] = []
+  let failed = 0
   let missing: unknown = null
   for (const verb of LIST_VERBS) {
     const answer = answers[verb]
@@ -173,20 +172,22 @@ async function loadAll($: EngineInterface, cli: Cli, step: Step = 'first'): Prom
       readAt[verb] = at
       continue
     }
-    refused.push({ verb, reason: message(answer.error) })
+    failed += 1
+    if (verb !== 'questions' || !isOlder) refused.push({ verb, reason: message(answer.error) })
     if (isMissingDatabase(answer.error)) missing = answer.error
   }
-  if (refused.length === LIST_VERBS.length && missing !== null) {
-    // An item or a search still being read was read from the database that is gone.
+  if (failed === LIST_VERBS.length && missing !== null) {
+    // An item, a search or a name still being read was read from the database that is gone.
     itemLoads += 1
     searches += 1
+    namings += 1
     await land($, cli, current => ({ ...leaveItem(withoutAnswers(current)), error: reason(missing) }))
     return
   }
   await land($, cli, current => ({
     ...current,
     loading: false,
-    loadedAt: refused.length === LIST_VERBS.length ? current.loadedAt : at,
+    loadedAt: failed === LIST_VERBS.length ? current.loadedAt : at,
     refused,
     readAt: { ...current.readAt, ...readAt },
     isSameRefresh: doctor.ok || items.ok ? doctor.ok && items.ok : current.isSameRefresh,
@@ -194,7 +195,29 @@ async function loadAll($: EngineInterface, cli: Cli, step: Step = 'first'): Prom
     items: items.ok ? items.value : current.items,
     ready: ready.ok ? ready.value : current.ready,
     decisions: decisions.ok ? decisions.value : current.decisions,
+    asks: questions.ok ? withRows(current.asks, questions.value.rows, questions.value.isCut) : isOlder ? { ...NO_ASKS, hasVerb: false } : { ...current.asks, hasVerb: true },
   }))
+  await nameAskers($, cli)
+}
+
+/**
+ * Asks who recorded the asks not named yet, by their event ids alone, and only while Needs you is open. The ledger
+ * refuses them all for one id it does not know; then the rows stand without a name, and the next load asks again.
+ */
+async function nameAskers($: EngineInterface, cli: Cli): Promise<void> {
+  const current = viewOf(await read($, view), sourceOf(cli))
+  const ids = unnamed(current.asks)
+  if (!current.isOpen || current.screen !== 'needs' || ids.length === 0) return
+  namings += 1
+  const naming = namings
+  let names: Record<string, string>
+  try {
+    names = parseActors(await run($, cli, 'events', ids.flatMap(id => ['--id', String(id)])), ids)
+  } catch {
+    return
+  }
+  if (naming !== namings) return
+  await land($, cli, now => ({ ...now, asks: { ...now.asks, names: { ...now.asks.names, ...names } } }))
 }
 
 /** Reads one item's card and its log; `false` when the ledger has no such item. An answer nobody waits for any more is `true`. */
@@ -286,7 +309,11 @@ async function runVerify($: EngineInterface, cli: Cli): Promise<void> {
 function actions($: EngineInterface, cli: Cli): Act {
   const seen = async (): Promise<View> => viewOf(await read($, view), sourceOf(cli))
   return {
-    go: screen => void change($, cli, current => ({ ...current, screen, page: screen === current.screen ? current.page : 0 })),
+    go: screen =>
+      void (async () => {
+        await change($, cli, current => ({ ...current, screen, page: screen === current.screen ? current.page : 0 }))
+        await nameAskers($, cli)
+      })(),
     refresh: () => {
       void loadAll($, cli)
       void seen().then(current => {
@@ -347,8 +374,17 @@ function actions($: EngineInterface, cli: Cli): Act {
   }
 }
 
+/** Opens the pane on Needs you, as `/ledger needs` does. */
+async function openNeeds($: EngineInterface, cli: Cli): Promise<void> {
+  const opened = await $.ui.open({ id: PANE, title: 'Ledger', focus: true })
+  await change($, cli, (current): View => ({ ...current, isOpen: true, screen: 'needs', page: 0 }))
+  if (!opened.isPlaced) $.ui.toast(`Ledger pane is waiting: ${opened.reason}`)
+  await loadAll($, cli, 'next')
+}
+
 export const register: Register = (on, options) => {
   const cli = cliFrom(options)
+  const watch = watchOf(cli, options.band !== false)
   const refreshMs = Math.max(0, Number(options.refreshSeconds ?? 60)) * 1000
 
   on('session.start', async ($, e, next) => {
@@ -369,7 +405,14 @@ export const register: Register = (on, options) => {
     // A changed option reloads the module over the view it kept: a pane left open on another ledger reads this one now.
     const kept = await read($, view)
     if (kept.isOpen && kept.source !== sourceOf(cli)) void loadAll($, cli)
+    void startAsks($, watch).catch(() => undefined)
     return started
+  })
+
+  on('session.end', ($, e, next) => {
+    // Not awaited: the store may be locked, and the claim ends by itself a minute after it was taken.
+    void releaseAsks($)
+    return next(e)
   })
 
   on('command.run', { command: 'ledger' }, async ($, e) => {
@@ -388,7 +431,7 @@ export const register: Register = (on, options) => {
     } else if ('status' in asked) {
       await land($, cli, (current): View => ({ ...current, screen: 'items', typeFilter: 'all', statusFilter: asked.status, page: 0 }))
     } else {
-      await land($, cli, current => ({ ...current, screen: asked.screen }))
+      await land($, cli, current => ({ ...current, screen: asked.screen, page: asked.screen === current.screen ? current.page : 0 }))
     }
     return { text: opened.isPlaced ? 'Ledger pane opened.' : `Ledger pane is waiting: ${opened.reason}` }
   })
@@ -396,6 +439,14 @@ export const register: Register = (on, options) => {
   on('ui.close', { id: PANE }, async ($, e, next) => {
     await update($, view, current => ({ ...current, isOpen: false }))
     return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    const open = await shownAsks($, watch)
+    const text = open === null ? null : bandText(open.reading, await $.clock.now())
+    if (open === null || text === null) return next(e)
+    return drawAsksBand($.ui.resolve(e), await next(e), text, { open: () => void openNeeds($, cli), hide: () => void open.hide() })
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

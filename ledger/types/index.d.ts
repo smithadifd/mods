@@ -51,6 +51,52 @@ export type Decision = {
   phase: string | null
 }
 
+/** One row of `ledger questions`: an ask nobody has answered yet. */
+export type OpenAsk = {
+  /** The id of the event that asked. One item can have several open asks, so this and not the item names the row. */
+  eventId: number
+  itemId: string
+  title: string
+  question: string
+  askedAt: string
+}
+
+/** The open asks across items, as Needs you lists them. */
+export type Asks = {
+  /** Oldest first. */
+  rows: OpenAsk[]
+  /** True when the ledger has more than it listed: the newest asks are the ones missing. */
+  isCut: boolean
+  /** False once the ledger has said that it knows no `questions`: an older one. */
+  hasVerb: boolean
+  /** Who asked, by event id; empty when the event names nobody. An id without a name yet has no key. */
+  names: Record<string, string>
+}
+
+/** One open ask as the band and the shared store know it: the event's id and when it was recorded, in milliseconds. */
+export type AskMark = { id: number; at: number | null }
+
+/** What one read of the open asks found, and when it began. */
+export type AskReading = { readAt: number; asks: AskMark[]; isCut: boolean }
+
+/** A session's turn to read, under a name made up for it, until a moment on the engine's clock. */
+export type AskClaim = { by: string; until: number }
+
+/** What this session holds for the band. */
+export type BandAsks = {
+  /** What decided which ledger was read, and the store key of that ledger, null when it could not be told. */
+  ctx: string
+  key: string | null
+  /** When the session began on this ledger, and when it last looked; the latter redraws the ages. */
+  startedAt: number
+  beat: number
+  /** The last good reading; null before the first. */
+  reading: AskReading | null
+  /** The highest ask id seen, what a new ask is told by; null until a reading made since the session began. */
+  seen: number | null
+  isHidden: boolean
+}
+
 /** One option of an ask. */
 export type AskOption = { label: string; description: string }
 
@@ -203,8 +249,8 @@ export type Hit = {
 
 export type Verify = { ok: boolean; events: number; message: string; at: string }
 
-/** The four reads the lists are drawn from; each is answered, refused and kept on its own. */
-export type ListVerb = 'doctor' | 'query' | 'ready' | 'decisions'
+/** The five reads the lists are drawn from; each is answered, refused and kept on its own. */
+export type ListVerb = 'doctor' | 'query' | 'ready' | 'decisions' | 'questions'
 
 /** One of those reads the ledger refused, or answered in a shape the pane does not read, the last time they ran. */
 export type Refusal = { verb: ListVerb; reason: string }
@@ -228,6 +274,7 @@ export type View = {
   items: Item[]
   ready: string[]
   decisions: Decision[]
+  asks: Asks
   typeFilter: string
   statusFilter: string
   standingFilter: string
@@ -260,6 +307,8 @@ declare module 'claude-code' {
   interface PluginState {
     ledger: {
       view: Shaped<View>
+      asks: Shaped<BandAsks | null>
+      claim: { key: string; by: string } | null
     }
   }
 }
