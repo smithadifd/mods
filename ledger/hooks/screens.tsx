@@ -1,6 +1,7 @@
 import type { Elements, RenderElement } from 'claude-code'
 
 import type { AskOption, Decision, Detail, Event, Item, Line, ListVerb, Screen, Spec, TimelineOrder, View } from '../types'
+import { ASK_LIMIT } from './cli'
 import type { Cli } from './cli'
 import type { Band, ClaimRow, Nav, TicketCheck, TimelineRow } from './model'
 import {
@@ -467,7 +468,10 @@ function needs(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
   const { Box, Button, Text } = ui
   const found = needsYou(view.items, view.doctor)
   const limit = Math.max(5, Math.floor((frame.rows - 10) / 3))
-  const order = [...found.decisions, ...found.blocked, ...found.claimed].map(one => one.id)
+  const asks = view.asks
+  // From an older ledger, which lists no asks, the open decision items stand in for them.
+  const waiting = asks.hasVerb ? asks.rows.map(one => one.itemId) : found.decisions.map(one => one.id)
+  const order = [...waiting, ...[...found.blocked, ...found.claimed].map(one => one.id)]
   const idWidth = idWidthOf(order.concat(found.expired.map(one => one.itemId)))
 
   // Without doctor's word an ended lease cannot be told from a running one, so this block does not claim there is none.
@@ -489,7 +493,8 @@ function needs(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
 
   return (
     <Box flexDirection="column">
-      {block('Open decisions', found.decisions, 'decision', 'decision', 'open', 'Nothing waits on a decision.')}
+      {asks.hasVerb ? openAsks(ui, view, act, frame, idWidth, order) : note(ui, 'asks-older', 'This ledger does not list open asks (0.7.0 does), so open decision items are shown instead.', { color: 'warning' })}
+      {!asks.hasVerb && block('Open decisions', found.decisions, 'decision', 'decision', 'open', 'Nothing waits on a decision.')}
       {block('Blocked', found.blocked, 'blocked', 'all', 'blocked', 'Nothing is blocked.')}
       {block('Claimed', found.claimed, 'claimed', 'all', 'claimed', 'Nothing is claimed.')}
       {sectionHeader(ui, 'Expired claims', found.expired.length === 0 ? '' : String(found.expired.length))}
@@ -499,6 +504,48 @@ function needs(ui: Ui, view: View, act: Act, frame: Frame): RenderElement {
           <Text color="error">✖</Text> {fit(one.itemId, idWidth)} <Text dimColor>{one.holder}</Text> lease ended {one.expiresAt === '' ? '' : ageOf(one.expiresAt, frame.now)} ago
         </Button>
       ))}
+    </Box>
+  )
+}
+
+/** What an ask reads when its event names nobody, or could not be read. */
+const NO_ASKER = 'not reported'
+const ASKER_WIDTH = 14
+
+/**
+ * Every open ask, oldest first and paged to the pane: how long it has waited, its item, who asked, the item's title and
+ * under it the question. Keyed by the ask, since one item can wait on several; a row opens its item.
+ */
+function openAsks(ui: Ui, view: View, act: Act, frame: Frame, idWidth: number, order: readonly string[]): RenderElement {
+  const { Box, Button, Text } = ui
+  const { rows, isCut, names } = view.asks
+  const size = Math.max(3, Math.floor((frame.rows - 10) / 4))
+  const pages = pageCount(rows.length, size)
+  const page = Math.min(view.page, pages - 1)
+  const titleWidth = Math.max(10, frame.width - (2 + 5 + idWidth + 1 + ASKER_WIDTH + 1) - 1)
+  const count = `${isCut ? 'at least ' : ''}${thousands(rows.length)} · oldest first${pages > 1 ? ` · page ${page + 1} of ${pages}` : ''}`
+  return (
+    <Box key="asks" flexDirection="column">
+      {sectionHeader(ui, 'Open asks', rows.length === 0 ? '' : count)}
+      {rows.length === 0 && <Text dimColor>{emptyText(view, 'questions', 'the open asks', 'No ask is open.')}</Text>}
+      {isCut && note(ui, 'asks-cut', `The newest asks are missing: the ledger lists ${thousands(ASK_LIMIT)} at most.`, { color: 'warning' })}
+      {pages > 1 && (
+        <Box gap={1}>
+          <Button key="asks-next" label="Next" hotkey="j" onPress={() => act.page(Math.min(page + 1, pages - 1) - view.page)} />
+          <Button key="asks-prev" label="Prev" hotkey="k" onPress={() => act.page(Math.max(page - 1, 0) - view.page)} />
+        </Box>
+      )}
+      <Box flexDirection="column" mono>
+        {pageOf(rows, page, size).map(one => (
+          <Box key={`ask-row-${one.eventId}`} flexDirection="column">
+            <Button key={`ask-${one.eventId}`} plain onPress={() => act.openItem(one.itemId, order)}>
+              <Text color="claude">?</Text> <Text dimColor>{fit(ageOf(one.askedAt, frame.now), 4)}</Text> {fit(one.itemId, idWidth)}{' '}
+              <Text dimColor>{fit(names[String(one.eventId)] || NO_ASKER, ASKER_WIDTH)}</Text> {cut(one.title, titleWidth)}
+            </Button>
+            {one.question.trim() !== '' && one.question !== one.title && <Text dimColor>{'       '}{cut(one.question.trim(), Math.max(10, frame.width - 9))}</Text>}
+          </Box>
+        ))}
+      </Box>
     </Box>
   )
 }

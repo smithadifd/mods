@@ -1,0 +1,9 @@
+{
+  "name": "denials",
+  "version": "0.1.0",
+  "description": "Counts the tool calls Claude Code refused or asked about in this session, and lists each with its reason in a /denials pane. Watches the verdict and never changes it.",
+  "author": {
+    "name": "Andrew"
+  },
+  "types": "./types/index.d.ts"
+}

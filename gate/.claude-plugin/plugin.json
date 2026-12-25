@@ -1,0 +1,35 @@
+{
+  "name": "gate",
+  "version": "0.1.0",
+  "description": "A /gate pane for the current branch's pull request: every job's conclusion on the exact head, who reviewed which commit, and the head-pinned merge line to copy. Reads through git and gh only and never merges.",
+  "author": {
+    "name": "Andrew"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "jobs": {
+      "type": "string",
+      "title": "Jobs that gate",
+      "description": "The names of the jobs that must be green, separated by semicolons, for example: build; test (22). Empty counts every job on the head.",
+      "default": ""
+    },
+    "reviewFamilies": {
+      "type": "string",
+      "title": "Review families",
+      "description": "Labels for groups of reviewers, each of which must approve the head, for example: people=alice+bob; bots=review-bot. Empty asks for one approval from anyone.",
+      "default": ""
+    },
+    "refreshSeconds": {
+      "type": "number",
+      "title": "Ask GitHub every (seconds)",
+      "description": "While nothing is running: how often GitHub is asked one question about the branch; 300 at least. 0 turns the timer off: GitHub is then asked only at the start, after the branch was sent or a gh command ran, on /gate and on Refresh.",
+      "default": 900
+    },
+    "runningSeconds": {
+      "type": "number",
+      "title": "While checks run, every (seconds)",
+      "description": "While checks on the head are running: how often GitHub is asked one question; 60 at least. 0 asks no more often then than at other times.",
+      "default": 120
+    }
+  }
+}

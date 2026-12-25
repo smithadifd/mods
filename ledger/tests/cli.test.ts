@@ -48,13 +48,13 @@ describe('the command and its arguments', () => {
 
   test('only read verbs can be built: nothing here appends an event', () => {
     for (const verb of READ_VERBS) expect(argvFor(cliFrom({}), verb)).toContain(verb)
-    for (const write of ['new', 'note', 'state', 'claim', 'elect', 'append', 'restore']) {
+    for (const write of ['new', 'note', 'state', 'claim', 'elect', 'append', 'restore', 'link', 'pick', 'ask-display', 'index', 'question', 'event', 'Questions', '']) {
       expect(() => argvFor(cliFrom({}), write as never)).toThrow(`${write} is not a read verb`)
     }
   })
 
-  test('the read verbs are exactly these eight: adding one, such as `doc`, fails here first', () => {
-    expect([...READ_VERBS]).toEqual(['doctor', 'query', 'ready', 'decisions', 'card', 'export-item', 'search', 'verify'])
+  test('the read verbs are exactly these ten: adding one, such as `doc`, fails here first', () => {
+    expect([...READ_VERBS]).toEqual(['doctor', 'query', 'ready', 'decisions', 'questions', 'card', 'export-item', 'events', 'search', 'verify'])
     expect(() => argvFor(cliFrom({}), 'doc' as never)).toThrow('doc is not a read verb')
   })
 })

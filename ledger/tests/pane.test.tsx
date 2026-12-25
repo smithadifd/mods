@@ -3,6 +3,7 @@ import type { MockClock, TestBody } from 'claude-code/testing'
 
 import type { View } from '../types'
 import { READ_VERBS, cliFrom, parseCard, parseDecisions, parseDoctor, parseEvents, parseHits, parseItems, sourceOf } from '../hooks/cli'
+import { NO_ASKS } from '../hooks/model'
 import { draw } from '../hooks/screens'
 import { LEDGER_0_1_18_TICKET_EXPORT_STDOUT } from './ledger-0.1.18-ticket-export'
 import { LEDGER_0_1_20_DOCUMENTS_EXPORT_ITEM_STDOUT } from './ledger-0.1.20-documents'
@@ -124,6 +125,9 @@ function answer(argv: readonly string[]): Ran {
       return ok({ items: [ITEMS[0]], limit: 5000, truncated: false })
     case 'decisions':
       return ok(DECISIONS)
+    case 'questions':
+      // An older ledger: Needs you draws the open decision items in the asks' place. The asks have test files of their own.
+      return refused('usage', "argument verb: invalid choice: 'questions' (choose from 'doctor', 'query')")
     case 'card':
       return argv.includes('A1') ? ok(CARD) : refused('not_found', `no item ${argv[argv.length - 1]}`)
     case 'export-item':
@@ -322,7 +326,7 @@ describe('the ledger pane', () => {
     await ui.unmount()
   })
 
-  test('the timer re-reads every screen but Search, where a re-read would clear the typing', async ($, on) => {
+  test('the timer re-reads every screen but Search, where a re-read would clear the typing', { options: { band: false } }, async ($, on) => {
     const seen: string[][] = []
     const clock = engine(on, seen)
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -921,6 +925,7 @@ describe('the item screen: strip, Now and the timeline', () => {
       items: [],
       ready: [],
       decisions: [],
+      asks: NO_ASKS,
       typeFilter: 'all',
       statusFilter: 'all',
       standingFilter: 'all',
@@ -1384,7 +1389,7 @@ describe('the item screen: stale and failed reads', () => {
 describe('a view stored by an earlier version', () => {
   const stored = {
     screen: 'item', isOpen: true, loading: false, error: null, loadedAt: null, refused: [], readAt: {}, source: sourceOf(cliFrom({})), isSameRefresh: false, doctor: null,
-    items: [], ready: [], decisions: [], typeFilter: 'all', statusFilter: 'all', standingFilter: 'all',
+    items: [], ready: [], decisions: [], asks: NO_ASKS, typeFilter: 'all', statusFilter: 'all', standingFilter: 'all',
     page: 0, itemId: 'L1', item: null, itemLoading: false, itemError: null, itemReadAt: null,
     siblings: [], history: [], timelineOrder: 'newest', timelineKind: 'all', openEvents: [],
     expanded: null, query: '', hits: [], searched: null, verify: null, verifying: false,
@@ -1407,12 +1412,12 @@ describe('a view stored by an earlier version', () => {
   }
 
   test('a value kept under the current tag is resumed on its item screen', async ($, on) => {
-    const ui = await openWith('view-6', $, on)
+    const ui = await openWith('view-7', $, on)
     expect(await ui.find({ key: 'strip-now' })).toBeDefined()
     await ui.unmount()
   })
 
-  for (const tag of ['view-4', 'view-5']) {
+  for (const tag of ['view-4', 'view-5', 'view-6']) {
     test(`a value kept under the earlier ${tag} tag is declined: the pane opens on its default view`, async ($, on) => {
       const ui = await openWith(tag, $, on)
       expect(await ui.find({ key: 'strip-now' })).toBe(undefined)
@@ -2142,6 +2147,7 @@ describe('Home: the search index as information, and the claims that need lettin
       items: [],
       ready: [],
       decisions: [],
+      asks: NO_ASKS,
       typeFilter: 'all',
       statusFilter: 'all',
       standingFilter: 'all',
@@ -2357,9 +2363,9 @@ describe('a read the ledger refuses never empties a list another read filled', (
     await ui.unmount()
   })
 
-  test('all four refused for one reason: one line names them, and Home draws no page of zeros', async ($, on) => {
+  test('all five refused for one reason: one line names them, and Home draws no page of zeros', async ($, on) => {
     const ui = await openOver($, on, '', () => LOCKED)
-    expect((await ui.findAll({ type: 'Text', text: /^could not read/ })).map(one => one.text)).toEqual(['could not read doctor, query, ready, decisions: database is locked'])
+    expect((await ui.findAll({ type: 'Text', text: /^could not read/ })).map(one => one.text)).toEqual(['could not read doctor, query, ready, decisions, questions: database is locked'])
     expect(await ui.find({ key: 'tile-ready' })).toBe(undefined)
     await ui.unmount()
   })
@@ -2479,6 +2485,7 @@ describe('rows never stand beside those of another ledger', () => {
       doctor: parseDoctor({ path: '/db/old.db', schema_version: 7, search: { status: 'current' }, expired_claims: { status: 'ok', items: [{ item_id: 'X9', holder: 'seat-old', expires_at: '2026-11-05T00:00:00Z' }] } }),
       items: parseItems({ items: oldItems }), ready: ['X1'],
       decisions: parseDecisions({ decisions: [{ ...DECISIONS.decisions[0]!, decision_event_id: 7, item_id: 'X1', effect: 'an old effect' }] }),
+      asks: { rows: [{ eventId: 7, itemId: 'X1', title: 'title of X1', question: 'an old question', askedAt: LONG_AGO }], isCut: false, hasVerb: true, names: { 7: 'seat-old' } },
       typeFilter: 'chore', statusFilter: 'all', standingFilter: 'all', page: 0, itemId: 'X1',
       item: parseCard({ ...CARD, item_id: 'X1', title: 'title of X1' }),
       itemLoading: false, itemError: null, itemReadAt: LONG_AGO, siblings: ['X1', 'X2'], history: ['X2'], timelineOrder: 'newest', timelineKind: 'all',
@@ -2494,7 +2501,7 @@ describe('rows never stand beside those of another ledger', () => {
     const written: View[] = []
     on('state.get', VIEW, async (_, e, next) => {
       const real = await next(e)
-      return over === null ? real : ({ value: { value: { shape: 'view-6', value: over }, version: real.value?.version ?? 0 } } as never)
+      return over === null ? real : ({ value: { value: { shape: 'view-7', value: over }, version: real.value?.version ?? 0 } } as never)
     })
     on('state.set', VIEW, async (_, e, next) => {
       written.push((e.value as unknown as { value: View }).value)
@@ -2518,7 +2525,7 @@ describe('rows never stand beside those of another ledger', () => {
   const OF_OLD = /X1|X2|X9|old\.db|old effect|99 events/
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    for (const broken of ['doctor', 'query', 'ready', 'decisions'] as const) {
+    for (const broken of ['doctor', 'query', 'ready', 'decisions', 'questions'] as const) {
       test(`the Database option changed and ${broken} refused: no row of the old ledger on any screen, on ${surface}`, { options: NEW }, async ($, on) => {
         store(on, heldFrom(sourceOf(cliFrom(OLD))))
         engine(on, [], argv => (argv.includes(broken) ? LOCKED : answer(argv)))
@@ -2552,7 +2559,8 @@ describe('rows never stand beside those of another ledger', () => {
       expect((await ui.findAll({ text: OF_OLD })).map(one => one.text)).toEqual([])
       expect(await ui.findAll({ type: 'Text', text: /^Nothing|No items match|No claim has outlived/ })).toEqual([])
       if (tab === 'needs') {
-        expect((await ui.findAll({ type: 'Text', text: /^Not known: the items have not been read yet\.$/ })).length).toBe(3)
+        expect((await ui.findAll({ type: 'Text', text: /^Not known: the items have not been read yet\.$/ })).length).toBe(2)
+        expect((await ui.findAll({ type: 'Text', text: /^Not known: the open asks have not been read yet\.$/ })).length).toBe(1)
         expect((await ui.find({ type: 'Text', text: /^Not known: doctor/ }))?.text).toContain('doctor has not been read yet')
       }
       await ui.unmount()
@@ -2569,7 +2577,7 @@ describe('rows never stand beside those of another ledger', () => {
     expect(new Set(sources).size).toBe(5)
   })
 
-  test('the same ledger after a reload: its rows stay, and one refused read leaves the old rows with their age', { options: OLD }, async ($, on) => {
+  test('the same ledger after a reload: its rows stay, and one refused read leaves the old rows with their age', { options: { ...OLD, band: false } }, async ($, on) => {
     const seen: string[][] = []
     store(on, heldFrom(sourceOf(cliFrom(OLD)), { screen: 'items' }))
     engine(on, seen, argv => (argv.includes('query') ? LOCKED : answer(argv)))
@@ -2642,7 +2650,7 @@ describe('rows never stand beside those of another ledger', () => {
     await ui.unmount()
   })
 
-  for (const broken of ['doctor', 'query', 'ready', 'decisions'] as const) {
+  for (const broken of ['doctor', 'query', 'ready', 'decisions', 'questions'] as const) {
     test(`a database that went away and one made anew at its path, with ${broken} refused: nothing of the first is left`, async ($, on) => {
       const MISSING = refused('missing_db', 'database does not exist: /db/home.db')
       let state: 'first' | 'gone' | 'anew' = 'first'
@@ -2651,6 +2659,7 @@ describe('rows never stand beside those of another ledger', () => {
         query: ok({ items: oldItems }),
         ready: ok({ items: [oldItems[0]] }),
         decisions: ok({ decisions: [{ ...DECISIONS.decisions[0]!, decision_event_id: 7, item_id: 'X1', effect: 'an old effect' }] }),
+        questions: ok({ questions: [{ item_id: 'X1', asked_event_id: 7, title: 'title of X1', question: 'an old question', recorded_at: LONG_AGO }], limit: 1000, truncated: false }),
       }
       const ui = await openOver($, on, 'items', verb => (state === 'first' ? first[verb] : state === 'gone' ? MISSING : verb === broken ? LOCKED : undefined))
       expect(await ui.find({ key: 'row-X1' })).toBeDefined()
@@ -2722,6 +2731,11 @@ describe('the pane over captured ledger 0.7.0 answers', () => {
         return printed(LEDGER_0_7_0_READY_STDOUT)
       case 'decisions':
         return printed(LEDGER_0_7_0_DECISIONS_STDOUT)
+      case 'questions':
+        // Made up, in the shape 0.7.0 answers: this verb is not among the captured answers.
+        return ok({ questions: [{ item_id: 'hedge', asked_event_id: 9, title: 'A hedge', question: 'Hedge or wall?', recorded_at: '2026-01-01T00:00:02Z' }], limit: 1000, truncated: false })
+      case 'events':
+        return refused('not_found', 'event not found: 9')
       case 'card':
         return printed(argv.includes('pond') ? LEDGER_0_7_0_CARD_POND_STDOUT : argv.includes('hedge') ? LEDGER_0_7_0_CARD_HEDGE_STDOUT : LEDGER_0_7_0_CARD_NONE_STDOUT)
       case 'export-item':
@@ -2753,7 +2767,7 @@ describe('the pane over captured ledger 0.7.0 answers', () => {
       expect(await ui.find({ key: 'stale-claims' })).toBe(undefined)
 
       await ui.press({ key: 'tab-needs' })
-      expect(await ui.find({ key: 'decision-hedge' })).toBeDefined()
+      expect((await ui.find({ key: 'ask-9' }))?.text).toContain('hedge')
       expect(await ui.find({ key: 'blocked-fence' })).toBeDefined()
       expect((await ui.findAll({ type: 'Button', text: /seat-[ab]/ })).map(one => one.key)).toEqual(['claimed-beds', 'claimed-shed'])
       expect((await ui.find({ key: 'expired-pond' }))?.text).toContain('seat-c')
@@ -2784,7 +2798,7 @@ describe('the pane over captured ledger 0.7.0 answers', () => {
   })
 
   test('its refusal for a database that is not there draws the quick start', async ($, on) => {
-    const missing: Partial<Record<Verb, string>> = { doctor: LEDGER_0_7_0_MISSING_DOCTOR_STDOUT, query: LEDGER_0_7_0_MISSING_QUERY_STDOUT, ready: LEDGER_0_7_0_MISSING_READY_STDOUT, decisions: LEDGER_0_7_0_MISSING_DECISIONS_STDOUT }
+    const missing: Partial<Record<Verb, string>> = { doctor: LEDGER_0_7_0_MISSING_DOCTOR_STDOUT, query: LEDGER_0_7_0_MISSING_QUERY_STDOUT, ready: LEDGER_0_7_0_MISSING_READY_STDOUT, decisions: LEDGER_0_7_0_MISSING_DECISIONS_STDOUT, questions: LEDGER_0_7_0_MISSING_QUERY_STDOUT }
     const ui = await openOver($, on, '', verb => printed(missing[verb]!))
     expect((await ui.find({ type: 'Text', text: /No ledger database yet/ }))?.text).toBe('No ledger database yet')
     expect(await ui.find({ key: 'refused-notice' })).toBe(undefined)

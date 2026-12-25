@@ -1,0 +1,16 @@
+{
+  "name": "seats",
+  "version": "0.1.0",
+  "description": "Each session keeps a small reading of itself in a store on your own machine: its folder, model, effort, context, estimated cost, and whether it is busy, waiting on you or idle. It draws nothing yet",
+  "author": {
+    "name": "Andrew"
+  },
+  "userConfig": {
+    "publish": {
+      "type": "boolean",
+      "title": "Publish this session's reading",
+      "description": "Keep a reading of each session, its full folder path included, in this mod's store on this machine. Off, nothing is written and the session's own reading is removed.",
+      "default": true
+    }
+  }
+}

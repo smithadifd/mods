@@ -1,4 +1,4 @@
-import type { AskOption, Decision, Detail, Doctor, Event, Hit, Item, Line, ListVerb, Question, Verify } from '../types'
+import type { AskOption, Decision, Detail, Doctor, Event, Hit, Item, Line, ListVerb, OpenAsk, Question, Verify } from '../types'
 
 /** How the pane reaches the ledger: the command's words, where to run it, which database. */
 export type Cli = { argv: string[]; cwd: string | undefined; db: string }
@@ -6,8 +6,8 @@ export type Cli = { argv: string[]; cwd: string | undefined; db: string }
 /** What `$.process.run` resolves with; the fields the parsers read. */
 export type Ran = { exitCode: number; stdout: string; stderr: string }
 
-/** The only verbs the pane runs. Every one reads; none appends an event. */
-export const READ_VERBS = ['doctor', 'query', 'ready', 'decisions', 'card', 'export-item', 'search', 'verify'] as const
+/** The only verbs the pane and the band run. Every one reads; none appends an event. */
+export const READ_VERBS = ['doctor', 'query', 'ready', 'decisions', 'questions', 'card', 'export-item', 'events', 'search', 'verify'] as const
 export type Verb = (typeof READ_VERBS)[number]
 
 type Json = Record<string, unknown>
@@ -115,10 +115,13 @@ export function dataOf(verb: Verb, ran: Ran): unknown {
 }
 
 /** The reads the lists are drawn from, in the order a notice names them. */
-export const LIST_VERBS: readonly ListVerb[] = ['doctor', 'query', 'ready', 'decisions']
+export const LIST_VERBS: readonly ListVerb[] = ['doctor', 'query', 'ready', 'decisions', 'questions']
+
+/** The most rows `questions` gives; it refuses a higher limit. */
+export const ASK_LIMIT = 1000
 
 /** The list each answer must hold; doctor's answer is one object, not a list. */
-const ANSWER_LIST: Record<Exclude<ListVerb, 'doctor'>, string> = { query: 'items', ready: 'items', decisions: 'decisions' }
+const ANSWER_LIST: Record<Exclude<ListVerb, 'doctor'>, string> = { query: 'items', ready: 'items', decisions: 'decisions', questions: 'questions' }
 
 /**
  * The data of one of the list reads; `null` when it found no rows. Anything else throws a LedgerError: a refusal, and
@@ -145,6 +148,40 @@ export function isMissingDatabase(error: unknown): boolean {
   // An item the ledger does not hold is `not_found`: the database is there.
   if (error.code === 'not_found') return false
   return /does not exist|no such file|not found/i.test(error.message)
+}
+
+/** True when the ledger is too old to know `questions`: its argument parser refused the word, in the envelope or on stderr alone. */
+export function isMissingQuestions(error: unknown): boolean {
+  return error instanceof LedgerError && error.verb === 'questions' && (error.code === 'usage' || error.code === 'no-output') && /invalid choice: ['"]?questions\b/.test(error.message)
+}
+
+function eventId(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+/**
+ * The open asks from `questions`, oldest first. A row without its event or its item makes the whole answer unreadable:
+ * left out, it would be an ask that waits on the person and is not counted.
+ */
+export function parseAsks(data: unknown): { rows: OpenAsk[]; isCut: boolean } {
+  const root = isObject(data) ? data : {}
+  const rows = new Map<number, OpenAsk>()
+  for (const row of list(root.questions)) {
+    const id = isObject(row) ? eventId(row.asked_event_id) : null
+    if (!isObject(row) || id === null || str(row.item_id) === '') throw new LedgerError('questions', 'unreadable', 'a row names no ask or no item')
+    rows.set(id, { eventId: id, itemId: str(row.item_id), title: str(row.title), question: str(row.question), askedAt: str(row.recorded_at) })
+  }
+  return { rows: [...rows.values()].sort((a, b) => a.eventId - b.eventId), isCut: root.truncated === true }
+}
+
+/** Who recorded each of the events `ids`, from `events`; empty when an event names nobody. An event not asked for is left out. */
+export function parseActors(data: unknown, ids: readonly number[]): Record<string, string> {
+  const names: Record<string, string> = {}
+  for (const row of isObject(data) ? list(data.events) : []) {
+    const id = isObject(row) ? eventId(row.id) : null
+    if (isObject(row) && id !== null && ids.includes(id)) names[String(id)] = str(row.actor).trim()
+  }
+  return names
 }
 
 function item(row: Json): Item | null {
