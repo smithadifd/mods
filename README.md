@@ -78,7 +78,7 @@ Without the `#ledger--v0.3.0` the marketplace follows `main`, which can be ahead
 
 To run a mod from a clone instead, with a reload on every save, start a session with `claude --plugin-dir` pointed at the ledger folder of your clone, or name that folder in `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of the settings file under your install root; the mod's options then live under `pluginConfigs.ledger.options` in the same file. Use one route, not both: a session that loads the same mod twice refuses the second `/ledger`.
 
-`meter` has no tagged release yet. Until it has one, run it from a clone in the same way, with `--plugin-dir` pointed at the meter folder. Once a release carries it, `claude plugin install meter@mods` installs it from the marketplace added above.
+`meter` is in no tagged release yet, so the marketplace added above, at `ledger--v0.3.0`, does not hold it and `claude plugin install meter@mods` finds nothing there. Until a release carries it, run it from a clone in the same way, with `--plugin-dir` pointed at the meter folder. Once one does, add the marketplace at that release's tag, `meter--v<version>`, and install `meter@mods` from it; a marketplace already added at an older tag has to be moved to that one first, as above.
 
 ## Uninstall
 
@@ -141,15 +141,18 @@ Status and standing are drawn with the engine's theme keys, so the pane follows 
 
 ## The meter mod
 
-Two budgets run down while an agent works: the context window, and on a subscription the plan's five-hour and seven-day windows. Both are easy to notice too late. `meter` keeps them in sight without a turn or a command. It reads only what Claude Code itself reports about the session; it runs no program, opens no file and sends no request.
+Two budgets run down while an agent works: the context window, and either a subscription's five-hour and seven-day windows or, on API billing, money. Both are easy to notice too late, and so is a session that answers from another model or at another effort than you thought. `meter` keeps all of it in sight without a turn or a command. It reads only what Claude Code itself reports about the session; it runs no program, opens no file and sends no request.
 
 ### What you see
 
-- **A meter in the prompt footer**, after anything already shown there: `ctx 182k, handoff at 300k · 5h 42% resets 3h00m · 7d 61% resets 2d4h`.
+- **A meter in the prompt footer**, after anything already shown there. On a subscription the plan windows lead: `5h 42% resets 3h00m · 7d 61% resets 2d4h · ctx 182k, handoff at 300k · opus 5.6 high · $2.50 list-price est.` On API billing, where there are none, the cost does: `$2.50 est. · ctx 182k, handoff at 300k · opus 5.6 high`.
   - `ctx` is the size of the context at the last response, then the next line it is heading for. Past the handoff line it reads `ctx 312k, past handoff line, limit 360k`, and past the limit `ctx 372k, PAST LIMIT 360k`. It turns yellow at nine tenths of the handoff line, bold yellow past it and bold red past the limit. In a model whose window is no larger than the handoff line it reads against the window instead, `ctx 150k/200k`, yellow from 80% full and red from 95%.
-  - `5h` and `7d` are the plan windows, and `spend` a gateway's spend limit, each with the share used and the time to its reset. `fast` means use runs ten points or more ahead of an even pace to the reset. `spare` means the last fifth of the window has begun with at least 40% left, which the reset will discard. A window turns yellow when it is fast or 75% used, red from 90% used, and blue when it is spare.
-- **A band above the prompt** once the context passes the handoff line, and again once it passes the limit, saying what to do about it. **Hide** puts it away until the next line is passed. It leaves by itself when the context is back under the handoff line, after `/compact` for example.
-- **One toast** each time a line is passed.
+  - `5h` and `7d` are the plan windows, and `spend` a gateway's spend limit, each with the share used and the time to its reset. `fast` means use runs ten points or more ahead of an even pace to the reset. `spare` means the last fifth of the window has begun with at least 40% left, which the reset will discard. A window turns yellow when it is fast or 75% used, red from 90% used, and blue when it is spare. The share is rounded to a whole percentage, and the colors and pace words go by the rounded figure.
+  - The model and the effort are those the main conversation's last request asked for; a subagent's are not shown. A model that takes no effort shows none. In a turn that changes either, the meter says so, `opus 5.6 high, was low`, and the next turn reads as normal again.
+  - The cost is Claude Code's own estimate for the session, so it always carries `est.`; it is not a bill. Beside plan windows it reads `list-price est.`, since use inside a plan is not charged in dollars. `a price unknown` after it, or `$2.50?` where room is short, means the session used a model whose price Claude Code does not know and counted at another model's.
+  - It takes at most three quarters of the row, less what is shown there before it, which is 60 columns at 80. As the room shrinks these go, in this order: the words `list-price` (it then reads `list est.`), the words around the context's line (`ctx 182k/300k`, or `ctx 312k past 300k`), the word `resets`, what the model was before (`new` stays), the time to each reset, the cost beside plan windows, the pace words, every plan window but the fullest, and the model. The context is the last to stay, or the fullest plan window while there is no context figure yet; in a very narrow row the terminal cuts it short. A cost is never cut: where it does not fit together with its `est.`, it is left out whole, also when it is the only figure there is.
+- **A band above the prompt** once the context passes the handoff line, and again once it passes the limit, saying what to do about it. **Hide** puts it away until the next line is passed. It leaves by itself when the context is back under the handoff line, after `/compact` for example. Falling from past the limit to between the two lines passes nothing, so a hidden band stays hidden. Anything else drawn above the prompt stays, under the band.
+- **One toast** each time a line is passed on the way up.
 
 The *handoff line* is the context size at which you would rather have the agent write down where the work stands and carry on in a fresh session; the *limit* is the size you do not want to pass at all. Both are yours to set. A session with nothing to report yet, such as a new one on API billing before its first response, draws nothing.
 
@@ -169,7 +172,7 @@ For a `--plugin-dir` load, set them under `pluginConfigs.meter.options` in `~/.c
 | `limitTokens` | `360000` | The limit, in tokens. One set below the handoff line counts as the handoff line. |
 | `band` | `true` | The band above the prompt. The toast is not part of it and stays. |
 | `footer` | `true` | The meter in the prompt footer. |
-| `statusLine` | `false` | The same meter as a plain status line under the prompt as well, with the session's cost at the end (`$2.50 est.`). The cost is Claude Code's own estimate at list price; on a subscription it is not a charge. |
+| `statusLine` | `false` | In the terminal, draw the meter in the status line under the prompt, after what a status line command of yours prints, and not in the footer. It is drawn in one of the two, never both. The desktop app has no such line: there the `footer` option alone decides. |
 
 A token count that is not a positive number is read as the default.
 

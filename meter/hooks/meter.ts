@@ -1,8 +1,8 @@
 // The arithmetic: options, the reading, zones, pace and tones. No words and no
 // elements here; `text.ts` words a reading and `draw.tsx` draws it.
-import type { SessionUsage } from 'claude-code'
+import type { SessionUsage, TurnStepInput } from 'claude-code'
 
-import type { PlanWindow, Reading, Zone } from '../types'
+import type { Line, PlanWindow, Reading, Sent, Setting, Zone } from '../types'
 
 const HOUR_MS = 3_600_000
 
@@ -45,12 +45,26 @@ export function toReading(usage: Pick<SessionUsage, 'context' | 'rateLimits' | '
       resetsAt: one.resetsAt ?? null,
     })),
     costUsd: usage.cost?.usd ?? null,
+    hasUnknownPrice: usage.cost?.hasUnknownPrice === true,
   }
 }
 
-/** Nothing measured yet: no response in this context, and no plan windows. */
-export function isEmpty(reading: Reading): boolean {
-  return reading.tokens === null && reading.planWindows.length === 0
+function isSameSetting(one: Setting, other: Setting): boolean {
+  return one.model === other.model && one.effort === other.effort
+}
+
+/** What was sent, after one more request; the same object where the request asked for nothing new. */
+export function nextSent(previous: Sent | null, step: Pick<TurnStepInput, 'turnId' | 'model' | 'effort'>): Sent {
+  const now: Setting = { model: step.model, effort: step.effort ?? null }
+  if (previous === null) return { turnId: step.turnId, now, before: now }
+  // A new turn is compared with how the last one ended, so a change is news for one turn.
+  if (previous.turnId !== step.turnId) return { turnId: step.turnId, now, before: previous.now }
+  return isSameSetting(previous.now, now) ? previous : { ...previous, now }
+}
+
+/** The turn asks for another model or effort than the turn before it did. */
+export function isChanged(sent: Sent): boolean {
+  return !isSameSetting(sent.now, sent.before)
 }
 
 /** The session compacts before it can reach the handoff line, so the window itself is the measure. */
@@ -67,10 +81,21 @@ export function zoneOf(tokens: number | null, lines: Lines): Zone {
 }
 
 /** The line the context has passed, or null: what the band and the toast speak of. */
-export function passedLine(reading: Reading, lines: Lines): 'handoff' | 'limit' | null {
+export function passedLine(reading: Reading, lines: Lines): Line | null {
   if (isSmallWindow(reading, lines)) return null
   const zone = zoneOf(reading.tokens, lines)
   return zone === 'handoff' || zone === 'limit' ? zone : null
+}
+
+/** How far up a line is, so that two can be compared; 0 is under both. */
+export function rankOf(line: Line | null): number {
+  if (line === null) return 0
+  return line === 'handoff' ? 1 : 2
+}
+
+/** The share used as it is drawn. Colors and pace words go by it, so that they agree with the figure beside them. */
+export function shownPercent(planWindow: PlanWindow): number {
+  return Math.round(planWindow.percentUsed)
 }
 
 /**
@@ -87,8 +112,9 @@ export function paceOf(planWindow: PlanWindow, now: number): Pace {
   if (Number.isNaN(resets) || resets <= now) return null
   const left = Math.min(resets - now, length)
   const elapsedPercent = (1 - left / length) * 100
-  if (planWindow.percentUsed - elapsedPercent >= 10) return 'fast'
-  if (left / length <= 0.2 && 100 - planWindow.percentUsed >= 40) return 'spare'
+  const used = shownPercent(planWindow)
+  if (used - elapsedPercent >= 10) return 'fast'
+  if (left / length <= 0.2 && 100 - used >= 40) return 'spare'
   return null
 }
 
@@ -117,9 +143,10 @@ export function contextTone(reading: Reading, lines: Lines): { tone: Tone; isBol
  * reset or three-quarters used, blue when headroom will expire unused.
  */
 export function planTone(planWindow: PlanWindow, now: number): Tone {
-  if (planWindow.percentUsed >= 90) return 'error'
+  const used = shownPercent(planWindow)
+  if (used >= 90) return 'error'
   const pace = paceOf(planWindow, now)
-  if (pace === 'fast' || planWindow.percentUsed >= 75) return 'warning'
+  if (pace === 'fast' || used >= 75) return 'warning'
   if (pace === 'spare') return 'suggestion'
   return 'success'
 }
